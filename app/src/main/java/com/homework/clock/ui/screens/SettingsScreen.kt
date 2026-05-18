@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homework.clock.data.HomeworkTask
+import com.homework.clock.data.PairingState
 import com.homework.clock.ui.components.HcButton
 import com.homework.clock.ui.components.HcCard
 import com.homework.clock.ui.components.HcChip
@@ -54,7 +55,7 @@ fun SettingsScreen(
         bottomBar = {
             if (currentSubject != null) {
                 Surface(color = BgPrimary, modifier = Modifier.fillMaxWidth().padding(20.dp)) {
-                    val isEditing = viewModel.isEditing()
+                    val isEditing by viewModel.isEditing.collectAsState()
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { if (isEditing) viewModel.cancelEdit() else viewModel.resetSelection() },

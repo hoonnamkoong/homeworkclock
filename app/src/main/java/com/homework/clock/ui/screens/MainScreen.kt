@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.homework.clock.data.HomeworkTask
 import com.homework.clock.data.ConcentrationRecord
+import com.homework.clock.data.PairingState
 import com.homework.clock.ui.components.HcButton
 import com.homework.clock.ui.components.HcCard
 import com.homework.clock.ui.components.HcChip
@@ -183,7 +184,7 @@ fun TimerTab(
         // Action Buttons at the bottom of the tab
         if (currentSubject != null) {
             Surface(color = BgPrimary, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp)) {
-                val isEditing = viewModel.isEditing()
+                val isEditing by viewModel.isEditing.collectAsState()
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { if (isEditing) viewModel.cancelEdit() else viewModel.resetSelection() },
@@ -311,9 +312,134 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
 }
 
 @Composable
+fun ConnectedTargetsCard(isLoading: Boolean, connections: List<String>) {
+    HcCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("연결된 대상", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            
+            when {
+                isLoading -> CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(24.dp))
+                connections.isEmpty() -> Text("아직 연결된 대상이 없습니다.", color = TextSecondary)
+                else -> {
+                    Text("${connections.size}개의 연결이 활성화되어 있습니다.", color = AccentGreen, fontWeight = FontWeight.Bold)
+                    connections.forEach { chatId ->
+                        Text("• 수신 대상 (ID: ${chatId.take(4)}***)", color = TextPrimary, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PendingInstructions(pairingCode: String, onSendLink: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("아래 링크를 공유할 사람에게 보내주세요.", color = TextPrimary)
+        Text("상대방이 링크를 누르고 [시작]을 터치하면 자동으로 연결됩니다.", color = TextSecondary, fontSize = 12.sp)
+        
+        Spacer(modifier = Modifier.height(8.dp))
+        
+        Text("페어링 코드: $pairingCode", color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        
+        Spacer(modifier = Modifier.height(8.dp))
+        
+        Button(
+            onClick = onSendLink,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("📲 링크 보내기")
+        }
+    }
+}
+
+@Composable
+fun ConnectedSuccessfully(onStartPairing: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("새로운 연결이 성공적으로 추가되었습니다!", color = AccentGreen)
+        Button(
+            onClick = onStartPairing,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("추가 연결 만들기")
+        }
+    }
+}
+
+@Composable
+fun ErrorInstructions(onStartPairing: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("연결에 실패했습니다. 다시 시도해주세요.", color = FocusRed)
+        Button(
+            onClick = onStartPairing,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("다시 시도")
+        }
+    }
+}
+
+@Composable
+fun TimeoutInstructions(onStartPairing: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("연결 시간이 초과되었습니다. 다시 시도해주세요.", color = FocusRed)
+        Button(
+            onClick = onStartPairing,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("다시 시도")
+        }
+    }
+}
+
+@Composable
+fun DefaultInstructions(onStartPairing: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("텔레그램으로 과제 활동 알림을 공유할 수 있습니다.", color = TextSecondary)
+        
+        Button(
+            onClick = onStartPairing,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("연결 링크 생성")
+        }
+    }
+}
+
+@Composable
+fun NewConnectionCard(
+    isLoading: Boolean,
+    pairingStatus: PairingState,
+    pairingCode: String,
+    onStartPairing: () -> Unit,
+    onSendLink: () -> Unit
+) {
+    HcCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("새로운 공유 추가", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            
+            if (isLoading && pairingStatus == PairingState.PENDING) {
+                CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(24.dp))
+            } else {
+                when (pairingStatus) {
+                    PairingState.PENDING -> PendingInstructions(pairingCode, onSendLink)
+                    PairingState.CONNECTED -> ConnectedSuccessfully(onStartPairing)
+                    PairingState.ERROR -> ErrorInstructions(onStartPairing)
+                    PairingState.TIMEOUT -> TimeoutInstructions(onStartPairing)
+                    else -> DefaultInstructions(onStartPairing)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun ShareTab(viewModel: SettingsViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val scriptUrl by viewModel.scriptUrl.collectAsState()
     val connections by viewModel.connections.collectAsState()
     val pairingStatus by viewModel.pairingStatus.collectAsState()
     val pairingCode by viewModel.pairingCode.collectAsState()
@@ -326,105 +452,24 @@ fun ShareTab(viewModel: SettingsViewModel) {
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Text("학습 결과 공유", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 20.dp))
 
-        // 1. 연결된 대상 목록 카드
-        HcCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("연결된 대상", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                
-                if (isLoading) {
-                    CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(24.dp))
-                } else if (connections.isEmpty()) {
-                    Text("아직 연결된 대상이 없습니다.", color = TextSecondary)
-                } else {
-                    Text("${connections.size}개의 연결이 활성화되어 있습니다.", color = AccentGreen, fontWeight = FontWeight.Bold)
-                    connections.forEach { chatId ->
-                        Text("• 수신 대상 (ID: ${chatId.take(4)}***)", color = TextPrimary, fontSize = 14.sp)
-                    }
-                }
-            }
-        }
+        ConnectedTargetsCard(isLoading = isLoading, connections = connections)
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // 2. 새로운 연결 추가 카드
-        HcCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("새로운 공유 추가", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                
-                if (isLoading && pairingStatus == PairingState.PENDING) {
-                    CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(24.dp))
-                } else {
-                    when (pairingStatus) {
-                        PairingState.PENDING -> {
-                            Text("아래 링크를 공유할 사람에게 보내주세요.", color = TextPrimary)
-                            Text("상대방이 링크를 누르고 [시작]을 터치하면 자동으로 연결됩니다.", color = TextSecondary, fontSize = 12.sp)
-                            
-                            Spacer(modifier = Modifier.height(8.dp))
-                            
-                            Text("페어링 코드: $pairingCode", color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                            
-                            Spacer(modifier = Modifier.height(8.dp))
-                            
-                            Button(
-                                onClick = {
-                                    val link = viewModel.getPairingDeepLink()
-                                    val shareText = "📚 숙제시계 학습 결과를 공유받으시려면 아래 링크를 눌러주세요!\n$link"
-                                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(android.content.Intent.EXTRA_TEXT, shareText)
-                                    }
-                                    context.startActivity(android.content.Intent.createChooser(intent, "공유하기"))
-                                },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
-                            ) {
-                                Text("📲 링크 보내기")
-                            }
-                        }
-                        PairingState.CONNECTED -> {
-                            Text("새로운 연결이 성공적으로 추가되었습니다!", color = AccentGreen)
-                            Button(
-                                onClick = { viewModel.startPairing() },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
-                            ) {
-                                Text("추가 연결 만들기")
-                            }
-                        }
-                        PairingState.ERROR -> {
-                            Text("연결에 실패했습니다. 다시 시도해주세요.", color = FocusRed)
-                            Button(
-                                onClick = { viewModel.startPairing() },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
-                            ) {
-                                Text("다시 시도")
-                            }
-                        }
-                        PairingState.TIMEOUT -> {
-                            Text("연결 시간이 초과되었습니다. 다시 시도해주세요.", color = FocusRed)
-                            Button(
-                                onClick = { viewModel.startPairing() },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
-                            ) {
-                                Text("다시 시도")
-                            }
-                        }
-                        else -> {
-                            Text("텔레그램으로 과제 활동 알림을 공유할 수 있습니다.", color = TextSecondary)
-                            
-                            Button(
-                                onClick = { viewModel.startPairing() },
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
-                            ) {
-                                Text("연결 링크 생성")
-                            }
-                        }
-                    }
+        NewConnectionCard(
+            isLoading = isLoading,
+            pairingStatus = pairingStatus,
+            pairingCode = pairingCode,
+            onStartPairing = { viewModel.startPairing() },
+            onSendLink = {
+                val link = viewModel.getPairingDeepLink()
+                val shareText = "📚 숙제시계 학습 결과를 공유받으시려면 아래 링크를 눌러주세요!\n$link"
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, shareText)
                 }
+                context.startActivity(android.content.Intent.createChooser(intent, "공유하기"))
             }
-        }
+        )
     }
 }

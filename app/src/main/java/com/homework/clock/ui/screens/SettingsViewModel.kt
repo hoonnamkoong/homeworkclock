@@ -15,10 +15,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.UUID
 
-enum class PairingState {
-    IDLE, PENDING, CONNECTED, ERROR, TIMEOUT
-}
-
 class SettingsViewModel(
     private val repository: SettingsRepository,
     private val concentrationDao: ConcentrationDao
@@ -34,39 +30,19 @@ class SettingsViewModel(
     
     private val editingTask = MutableStateFlow<HomeworkTask?>(null)
 
-    // --- 텔레그램 연동 상태 (Apps Script 경유) ---
-    val scriptUrl = repository.scriptUrl.stateIn(viewModelScope, SharingStarted.Eagerly, "")
-    val parentChatId = repository.parentChatId.stateIn(viewModelScope, SharingStarted.Eagerly, "")
-    val pairingCode = repository.pairingCode.stateIn(viewModelScope, SharingStarted.Eagerly, "")
-    val pairingStatus = MutableStateFlow(PairingState.IDLE)
-    val studentId = repository.studentId.stateIn(viewModelScope, SharingStarted.Eagerly, "")
-    val isParentConnected = parentChatId.map { it.isNotEmpty() }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    // --- 텔레그램 연동 상태 (TelegramShareManager에 위임) ---
+    val shareManager = com.homework.clock.data.TelegramShareManager(repository, viewModelScope)
     
-    val connections = MutableStateFlow<List<String>>(emptyList())
-    val isLoading = MutableStateFlow(false)
+    val scriptUrl = shareManager.scriptUrl
+    val parentChatId = shareManager.parentChatId
+    val pairingCode = shareManager.pairingCode
+    val pairingStatus = shareManager.pairingStatus
+    val studentId = shareManager.studentId
+    val isParentConnected = shareManager.isParentConnected
+    val connections = shareManager.connections
+    val isLoading = shareManager.isLoading
 
-    private var _telegramService: TelegramService? = null
-    private fun getTelegramService(): TelegramService? {
-        val url = scriptUrl.value
-        if (url.isEmpty()) return null
-        if (_telegramService == null) {
-            _telegramService = TelegramService(url)
-        }
-        return _telegramService
-    }
-
-    fun fetchConnections() {
-        viewModelScope.launch(Dispatchers.IO) {
-            isLoading.value = true
-            val service = getTelegramService()
-            if (service != null) {
-                val list = service.getConnections(studentId.value)
-                connections.value = list
-            }
-            isLoading.value = false
-        }
-    }
-    private var pairingJob: Job? = null
+    fun fetchConnections() { shareManager.fetchConnections() }
 
     // --- 타이머 화면 관련 상태 ---
     private val _confirmedTasks = MutableStateFlow<List<HomeworkTask>>(emptyList())
@@ -123,7 +99,7 @@ class SettingsViewModel(
         currentReminders.value = if (current.contains(min)) current - min else current + min
     }
 
-    fun isEditing(): Boolean = editingTask.value != null
+    val isEditing = editingTask.map { it != null }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     fun editTask(task: HomeworkTask) {
         editingTask.value = task
@@ -179,57 +155,9 @@ class SettingsViewModel(
         viewModelScope.launch { repository.saveScriptUrl(url) }
     }
 
-    fun startPairing() {
-        val service = getTelegramService()
-        if (service == null) return
-        pairingStatus.value = PairingState.PENDING
-        isLoading.value = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val code = service.createPairing(studentId.value)
-            isLoading.value = false
-            if (code != null) {
-                repository.savePairingCode(code)
-                startPairingPolling()
-            } else {
-                pairingStatus.value = PairingState.ERROR
-            }
-        }
-    }
-
-    private fun startPairingPolling() {
-        pairingJob?.cancel()
-        pairingJob = viewModelScope.launch(Dispatchers.IO) {
-            val service = getTelegramService()
-            val code = pairingCode.value
-            if (service == null || code.isEmpty()) return@launch
-            for (i in 0 until 60) { // 5분간 (5초 x 60회)
-                val result = service.checkPairing(code)
-                if (result.status == "connected" && result.chatId.isNotEmpty()) {
-                    repository.saveParentChatId(result.chatId)
-                    pairingStatus.value = PairingState.CONNECTED
-                    fetchConnections()
-                    break
-                }
-                delay(5000)
-            }
-            if (pairingStatus.value == PairingState.PENDING) {
-                pairingStatus.value = PairingState.TIMEOUT // 타임아웃
-            }
-        }
-    }
-
-    fun disconnectParent() {
-        pairingJob?.cancel()
-        viewModelScope.launch {
-            repository.clearPairing()
-            pairingStatus.value = PairingState.IDLE
-        }
-    }
-
-    fun getPairingDeepLink(): String {
-        val code = pairingCode.value
-        return "https://t.me/HomeworkClockBot?start=$code"
-    }
+    fun startPairing() { shareManager.startPairing() }
+    fun disconnectParent() { shareManager.disconnectParent() }
+    fun getPairingDeepLink(): String = shareManager.getPairingDeepLink()
 
     // --- 타이머 메서드 ---
     fun setNotificationHelper(helper: NotificationHelper) {
@@ -347,13 +275,7 @@ class SettingsViewModel(
     }
 
     private fun sendTelegramMessage(message: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val service = getTelegramService()
-            if (service == null) return@launch
-            try {
-                service.sendMessage(studentId.value, message)
-            } catch (e: Exception) { e.printStackTrace() }
-        }
+        shareManager.sendMessage(message)
     }
 }
 
