@@ -1,0 +1,108 @@
+### 🤔 주요 오류 원인 및 해결 방법
+
+#### 1. **확장 함수 오류: `dp.toPx()` 확장 없음**
+- **원인**: `Modifier.size(320.dp)`에서 `dp`를 `px`으로 변환하는 확장 함수(`dp.toPx()`)가 정의되지 않았습니다.  
+- **해결 방법**: 확장 함수를 직접 정의하거나, `Modifier.size()` 대신 `Modifier.width()`/`height()`를 사용하세요.
+
+```kotlin
+// 확장 함수 추가 (Application Context 필요)
+fun Dp.toPx(context: Context) = (this.value * context.resources.displayMetrics.density).toFloat()
+
+// 사용 예시
+val widthPx = 320.dp.toPx(context) // context 전달 필요
+```
+
+---
+
+#### 2. **Canvas 크기 및 좌표 오류**
+- **원인**: `Canvas` 내부에서 `size.width`/`size.height`를 사용하려면 먼저 `Modifier.size()`를 설정해야 합니다.  
+- **해결 방법**: `Modifier.size()`를 사용하고, `Canvas` 내부에서 `size`를 참조할 때 `remember`로 의존성을 관리하세요.
+
+```kotlin
+val size by remember { mutableStateOf(IntSize(width = 320, height = 32해결) }
+```
+
+---
+
+#### 3. **`drawArc` 파라미터 오류**
+- **원인**: `drawArc`의 `radius` 파라미터가 `Float`가 아닌 `Int`로 오류 발생.  
+- **해결 방법**: `radius`를 `Float`로 변환하거나, `Modifier.size()`를 통해 `px` 단위로 계산하세요.
+
+```kotlin
+// 수정된 drawArc 호출
+drawArc(
+    color = color,
+    startAngle = startAngle,
+    sweepAngle = sweepAngle,
+    radius = radius.toFloat() // Float로 변환
+)
+```
+
+---
+
+#### 4. **`drawText` 폰트 오류**
+- **원인**: `android.graphics.Paint` 객체에서 폰트 설정 누락.  
+- **해결 방법**: 폰트를 설정하거나, `TextStyle`를 사용해 폰트를 직접 지정하세요.
+
+```kotlin
+// 폰트 설정 방법 1: Paint 객체 사용
+val paint = android.graphics.Paint().apply {
+    typeface = Typeface.defaultFromStyle(Typeface.BOLD)
+}
+
+// 폰트 설정 방법 2: TextStyle 사용 (Compose 내장)
+Text(
+    text = "텍스트",
+    style = TextStyle(fontWeight = FontWeight.Bold)
+)
+```
+
+---
+
+#### 5. **`dp.toPx()` 확장 함수 누락**
+- **원인**: `dp` 단위를 `px`으로 변환하는 확장 함수가 없음.  
+- **해결 방법**: 확장 함수를 정의하거나, `Modifier.width()`/`height()`를 사용하세요.
+
+```kotlin
+// 확장 함수 추가 (Application Context 필요)
+fun View.dpToPx(dp: Int): Int = dp * resources.displayMetrics.density.toInt()
+
+// 사용 예시 (View 기반)
+val widthPx = yourView.dpToPx(320)
+```
+
+---
+
+### ✅ 전체 수정 예시 코드
+```kotlin
+// 확장 함수 정의 (Application Context 필요)
+fun Context.dpToPx(dp: Int): Float = dp * resources.displayMetrics.density
+
+// Canvas 그리기
+@Composable
+fun MyCanvas() {
+    val context = LocalContext.current
+    
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(400.dp)
+            .background(Color.Gray)
+    ) {
+        Canvas(
+            modifier = Modifier.size(320.dp)
+        ) {
+            // Canvas 코드 작성
+        }
+    }
+}
+```
+
+---
+
+### 📌 주의사항
+- **Context 의존성**: 확장 함수에 `Context`를 전달하는 것이 중요합니다.
+- **Jetpack Compose 권장**: `Modifier`와 `Canvas`는 Jetpack Compose의 내장 기능을 최대한 활용하세요.
+- **디버깅**: `println()`을 사용해 `size.width`/`height` 값을 확인하고, `draw` 연산 시점에 로그를 남기세요.
+
+이러한 수정을 적용하면 일반적인 오류를 대부분 해결할 수 있습니다. 추가 문제가 발생할 경우 코드 일부를 공유해 주시면 더 정확한 해결책을 제시해 드리겠습니다!

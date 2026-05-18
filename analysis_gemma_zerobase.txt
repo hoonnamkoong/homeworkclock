@@ -1,0 +1,1 @@
+Error calling gemma:7b: HTTP Error 404: Not Found

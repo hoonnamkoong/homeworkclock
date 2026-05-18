@@ -1,0 +1,1 @@
+Error calling gemma2:9b: HTTP Error 404: Not Found

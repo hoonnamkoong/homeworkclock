@@ -1,0 +1,71 @@
+알림 관련 코드를 면밀히 검토한 결과, 다음과 같은 문제가 있을 수 있습니다. 주의: Android 8.0(API 26) 이상에서는 알림 채널이 필수적으로 필요합니다.
+
+### 1. 알림 채널 설정 문제
+```kotlin
+// NotificationHelper 클래스에서 채널 생성 코드 확인 필요
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    val channel = NotificationChannel(
+        reminderChannelId, 
+        "Reminder Channel",
+        NotificationManager.IMPORTANCE_HIGH // 중요도 확인
+    )
+    // 채널 설정이 제대로 되었는지 확인
+}
+```
+
+### 2. 알림 우선순위 문제
+```kotlin
+// NotificationCompat.Builder에서 우선순위 설정
+.setPriority(NotificationCompat.PRIORITY_DEFAULT) // 이 부분이 문제의 원인일 수 있음
+```
+
+### 3. 알림 기본 설정 플래그 문제
+```kotlin
+.setDefaults(NotificationCompat.DEFAULT_ALL) // 모든 기본 설정을 사용
+```
+
+### 4. 알림 카테고리 문제
+```kotlin
+.setCategory(NotificationCompat.CATEGORY_REMINDER) // 알림 카테고리 확인
+```
+
+### 해결 방안
+
+1. **알림 채널 우선순위 높이기**
+```kotlin
+val channel = NotificationChannel(
+    channelId,
+    channelName,
+    NotificationManager.IMPORTANCE_HIGH // 최소 IMPORTANCE_HIGH 권장
+)
+```
+
+2. **알림 우선순위 설정**
+```kotlin
+.setPriority(NotificationCompat.PRIORITY_HIGH) // PRIORITY_DEFAULT 대신
+```
+
+3. **알림 기본 설정 제한**
+```kotlin
+.setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS) // 필요 설정만 사용
+```
+
+4. **알림 카테진 확인**
+```kotlin
+.setCategory(if (isUrgent) NotificationCompat.CATEGORY_ALARM else NotificationCompat.CATEGORY_REMINDER)
+```
+
+5. **API 26 이상에서만 채널 생성**
+```kotlin
+if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    // 채널 생성 코드
+}
+```
+
+### 추가 확인 사항
+
+- 사용자가 알림을 차단했는지 확인
+- 알림 설정에서 특정 앱의 알림 우선순위가 낮춰져 있는지 확인
+- 실제 기기에서 테스트를 통한 피드백 필요
+
+이러한 변경을 적용하고 여전히 문제가 발생할 경우, 사용자 환경에 맞춰 알림 설정을 유연하게 처리해야 합니다. 특히 Android 13 이상에서는 알림 채널 설정이 더욱 엄격해졌으므로 주의가 필요합니다.

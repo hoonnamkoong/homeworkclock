@@ -1,0 +1,122 @@
+The provided code is a Jetpack Compose-based Android application for managing homework tasks. It includes features such as starting and finishing tasks, extending task duration, displaying progress in a circular clock format, and handling notifications when tasks are completed or nearing completion.
+
+Here's a breakdown of the key components and functionalities:
+
+1. **Settings and Preferences:**
+   - The app uses `SharedPreferences` to store user preferences for vibration settings.
+   - A `PreferenceScreen` is defined to allow users to toggle vibration on/off.
+
+2. **Homework Task Management:**
+   - Each task has properties like `subject`, `category`, `totalSeconds`, and `alertSecondsList`.
+   - The app calculates the total progress of all tasks and displays it in a circular clock format.
+
+3. **UI Components:**
+   - **Timer UI:** Displays the current task's remaining time and shows alerts when nearing completion.
+   - **Circular Clock:** Represents the overall progress of all tasks, with each task segment colored according to its subject.
+   - **Completion Dialog:** Prompts the user to confirm if a task is completed or extend its duration.
+
+4. **Task Notifications:**
+   - The app uses a `NotificationManager` to notify users when tasks are nearing completion or have been completed.
+   - Notifications include options to snooze, dismiss, or open the app directly.
+
+5. **Activity and Lifecycle Management:**
+   - The main activity (`MainActivity`) sets up the UI components and handles user interactions.
+   - It uses `onBackPressedDispatcher` to handle back button presses and ensure a smooth navigation experience.
+
+6. **Utility Functions:**
+   - Various utility functions are provided for formatting time, calculating progress, and managing notifications.
+
+### Key Code Snippets
+
+#### SettingsActivity
+```kotlin
+class SettingsActivity : AppCompatActivity() {
+    private lateinit var vibrationSwitch: SwitchPreferenceCompat
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_settings)
+
+        val sharedPref = getSharedPreferences("settings", Context.MODE_PRIVATE)
+        vibrationSwitch = findViewById(R.id.vibration_switch)
+        vibrationSwitch.isChecked = sharedPref.getBoolean("vibrate_on_notification", true)
+
+        vibrationSwitch.setOnPreferenceChangeListener { _, newValue ->
+            with(sharedPref.edit()) {
+                putBoolean("vibrate_on_notification", newValue as Boolean)
+                apply()
+            }
+            true
+        }
+    }
+
+    companion object {
+        fun start(context: Context) = context.startActivity(Intent(context, SettingsActivity::class.java))
+    }
+}
+```
+
+#### MainActivity
+```kotlin
+class MainActivity : ComponentActivity() {
+    private val notificationManager by lazy { getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
+    private lateinit var tasks: List<HomeworkTask>
+    private var currentTaskIndex = 0
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MyApp()
+        }
+
+        tasks = loadTasksFromSharedPreferences()
+        setupNotificationChannels()
+
+        onBackPressedDispatcher.addCallback(this) { handleBackPress() }
+    }
+
+    private fun loadTasksFromSharedPreferences(): List<HomeworkTask> {
+        // Load tasks from SharedPreferences
+    }
+
+    private fun setupNotificationChannels() {
+        // Create notification channels for Android O and above
+    }
+
+    private fun sendNotification(task: HomeworkTask, reason: String) {
+        // Send a notification with the given task and reason
+    }
+
+    private fun handleBackPress() {
+        if (tasks.isNotEmpty()) {
+            val currentTask = tasks[currentTaskIndex]
+            val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification)
+                .setContentTitle("Task Alert")
+                .setContentText("${currentTask.subject} 과제가 완료되었나요?")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+
+            notificationManager.notify(NOTIFICATION_ID, builder.build())
+        }
+        finish()
+    }
+
+    companion object {
+        const val CHANNEL_ID = "task_channel"
+        const val NOTIFICATION_ID = 1
+    }
+}
+```
+
+#### HomeworkTaskData.kt
+```kotlin
+data class HomeworkTask(
+    val subject: String,
+    val category: String,
+    val totalSeconds: Long,
+    val alertSecondsList: List<Long>
+)
+```
+
+### Summary
+The app provides a comprehensive solution for managing homework tasks, with features to track progress, receive notifications, and manage user preferences. The use of Jetpack Compose allows for a modern and responsive UI, while the backend logic handles task management and notification functionality efficiently.

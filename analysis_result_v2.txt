@@ -1,0 +1,81 @@
+### 원인 분석 및 해결책
+
+#### 1. TimerScreen.kt의 LaunchedEffect(currentTaskTimeLeft) 내부의 알림 로직 문제
+**문제점**:  
+`LaunchedEffect(currentTaskTimeLeft)`에서 타이머 종료 시 알림을 생성하는 로직이 있지만, 알림 생성 시 소리나 진동 설정이 누락되었을 수 있습니다. 특히 알림 생성 후 `NotificationManager`를 통해 알림을 등록하지만, 알림 채널 설정이나 알림 빌더에서 소리/진동을 명시하지 않아 시스템이 기본 설정으로 사용하기 때문입니다.
+
+**해결책**:  
+알림 생성 시 소리와 진동을 명시적으로 설정해야 합니다.  
+```kotlin
+// 알림 빌더에서 소리와 진동 설정
+val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+    .setSmallIcon(R.drawable.notification_icon)
+    .setContentTitle("타이머 종료")
+    .setContentText("설정된 시간이 되었습니다.")
+    .setSound(Uri.parse("android.resource://${context.packageName}/raw/alarm")) // 사용자 정의 소리
+    .setVibrate(longArrayOf(0, 1000)) // 진동 패턴 (1초 진동)
+
+// 알림 채널 설정 (중요도 높게 설정)
+val channel = NotificationChannel(
+    CHANNEL_ID,
+    "타이머 채널",
+    NotificationManager.IMPORTANCE_HIGH
+).apply {
+    setShowBadge(true)
+    setEnabledVibration(true)
+}
+
+// 알림 등록
+with(NotificationManager(context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)) {
+    createNotificationChannel(channel) // 채널 등록
+    notify(NOTIFICATION_ID, builder.build())
+}
+```
+
+#### 2. RingtoneManager를 사용한 소리 재생 방식의 문제점
+**문제점**:  
+`Ringtone` 재생 코드에서 Coroutine 취소로 인해 소리 재생 작업이 중간에 취소될 수 있습니다. 특히 `LaunchedEffect`에서 `currentTaskTimeLeft`가 변경되면 Coroutine이 취소되어 소리 재생이 완료되지 않을 수 있습니다.
+
+**해결책**:  
+ Coroutine 취소 방지를 위해 `Job`을 감싸거나, `isActive`를 이용해 취소 여부 확인.  
+```kotlin
+// Coroutine 스코프 사용 (viewModelScope)
+val ringtoneJob = scope.launch {
+    try {
+        val uri = RingtoneManager.getDefaultUri(RingtoneType.Notification)
+        val ringtone = Ringtone(uri, Ringtone.TYPE_NOTIFICATION)
+        ringtone.play()
+        // 재생 중인 경우 취소 방지
+        while (isActive && ringtone.isPlaying) delay(100)
+    } catch (e: Exception) {
+        // 예외 처리
+    }
+}
+```
+
+#### 3. NotificationChannel의 중요도(Importance) 설정 문제
+**문제점**:  
+알림 채널 중요도가 낮을 경우 (예: `IMPORTANCE_LOW`) 시스템이 소리나 진동을 무시합니다. 사용자가 중간 알림 설정 시 채널 중요도가 올바르게 설정되지 않았을 수 있습니다.
+
+**해결책**:  
+알림 채널 중요도를 `IMPORTANCE_HIGH`로 설정하고, 사용자에게 채널 설정을 안내합니다.  
+```kotlin
+// 채널 생성 시 중요도 설정
+val channel = NotificationChannel(
+    CHANNEL_ID,
+    "타이머 채널",
+    NotificationManager.IMPORTANCE_HIGH
+).apply {
+    setShowBadge(true)
+    // 진동 및 소리 설정
+    vibrationPattern = longArrayOf(0, 1000)
+    enableVibration(true)
+}
+```
+
+#### 추가 점검 사항
+- **권한 확인**: `POST_NOTIFICATIONS` 권한이 설정되었는지 확인 (Android 13 이상).
+- **디버깅**: 알림 로그를 켜고 `Log.d("Notification", "소리 재생 완료")`로 진행 상황 확인.
+- **테스트**: 다양한 디바이스에서 테스트하여 시스템 기본 설정에 따른 차이 확인.
+
+이러한 수정을 통해 알림 소리/진동이 정상 작동하도록 보장할 수 있습니다.
