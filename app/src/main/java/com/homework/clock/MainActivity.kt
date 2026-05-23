@@ -27,6 +27,7 @@ import com.homework.clock.ui.screens.TimerScreen
 import com.homework.clock.ui.screens.HistoryScreen
 import com.homework.clock.ui.screens.MainScreen
 import com.homework.clock.ui.theme.HomeworkClockTheme
+import com.homework.clock.concentration.config.CameraSpecsDetector
 
 class MainActivity : ComponentActivity() {
     private val requestPermissionLauncher = registerForActivityResult(
@@ -67,7 +68,14 @@ fun HomeworkClockApp(repository: SettingsRepository) {
     val dao = remember { database.concentrationDao() }
     
     val viewModel: SettingsViewModel = viewModel(
-        factory = SettingsViewModelFactory(repository, dao)
+        factory = SettingsViewModelFactory(
+            repository = repository,
+            concentrationDao = dao,
+            analysisConfig = remember {
+                val specs = CameraSpecsDetector.detect(context)
+                CameraSpecsDetector.buildConfig(specs)
+            }
+        )
     )
     
     NavHost(navController = navController, startDestination = "main") {

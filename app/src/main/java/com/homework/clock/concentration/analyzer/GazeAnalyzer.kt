@@ -1,94 +1,503 @@
 package com.homework.clock.concentration.analyzer
 
-import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import android.graphics.PointF
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
+import com.homework.clock.concentration.config.AnalysisConfig
+import com.homework.clock.concentration.filter.OneEuroFilter
+import kotlin.math.abs
 import kotlin.math.sqrt
 
-class GazeAnalyzer {
+/**
+ * 시선 추적 기반 집중도 분석기 (v3).
+ *
+ * 적용된 개선안:
+ * - One Euro Filter (CHI 2012) — 좌표 노이즈 제거
+ * - EAR + PERCLOS (Soukupová & Čech 2016) — 졸음/피로 감지
+ * - Head Pose Estimation — 고개 방향 기반 딴짓 감지
+ * - I-VT 알고리즘 (Salvucci & Goldberg 2000) — 속도 기반 Saccade 판별
+ * - Dynamic Baseline Calibration — 개인별 동적 임계값
+ * -상황별 자율 스위칭 가중치 모델 (얼굴 80:20 및 40:60 기여 분산)
+ * - 2차원 다축 Euclidean 표준편차 머리 안정도 필터 (Yaw/Pitch)
+ * - 탈출 트리거 및 상태 오염 전이 방지를 결합한 스마트 프레임 유예 버퍼
+ */
+class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
+
+    // --- 히스토리 ---
     private val history = mutableListOf<GazeData>()
-    private val windowMs = 5000L // 5 seconds
+    private val windowMs = 5000L
 
-    data class GazeData(val timestamp: Long, val leftIris: PointF, val rightIris: PointF)
+    // --- One Euro Filter (좌/우 홍채 x,y = 4채널) ---
+    private val filterLeftX = OneEuroFilter(minCutoff = config.filterFcMin)
+    private val filterLeftY = OneEuroFilter(minCutoff = config.filterFcMin)
+    private val filterRightX = OneEuroFilter(minCutoff = config.filterFcMin)
+    private val filterRightY = OneEuroFilter(minCutoff = config.filterFcMin)
 
-    fun analyze(result: FaceLandmarkerResult?): GazeResult {
+    // --- EAR / PERCLOS ---
+    private val earHistory = mutableListOf<EarSample>()
+    private val earWindowMs = 60_000L // 1분 윈도우
+    private var blinkCount = 0
+    private var lastBlinkTimestamp = 0L
+
+    // --- Dynamic Baseline ---
+    private var isCalibrating = true
+    private var calibrationSamples = mutableListOf<CalibrationSample>()
+    private val calibrationDurationMs = 5000L // 5초
+    private var calibrationStartTime = 0L
+    private var baselineSigma = 0f
+    private var baselineEar = 0f
+    private var baselineYaw = 0f
+    private var baselinePitch = 0f
+
+    // --- 일시적 눈 감김(깜빡임) 필터 필드 ---
+    private var eyeClosedStartTime = 0L
+    private var lastValidGazeState = "FOCUSED"
+
+    // --- 동적 임계값 (Baseline 기반으로 조정됨) ---
+    private var saccadeVelocityThreshold = DEFAULT_VELOCITY_THRESHOLD
+    private var sigmaSpacingOut = DEFAULT_SIGMA_SPACING_OUT
+    private var sigmaThinking = DEFAULT_SIGMA_THINKING
+    private var sigmaDistracted = DEFAULT_SIGMA_DISTRACTED
+    private var earBlinkThreshold = DEFAULT_EAR_BLINK
+
+    // --- 리팩토링 모듈형 컴포넌트 인스턴스 ---
+    private val gracePeriodBuffer = GracePeriodBuffer()
+    private val headPoseStabilizer = HeadPoseStabilizer()
+    private val writingAssessor = WritingAssessor()
+
+    data class GazeData(
+        val timestamp: Long,
+        val leftIris: PointF,
+        val rightIris: PointF,
+        val ear: Float,
+        val yaw: Float,
+        val pitch: Float
+    )
+
+    private data class EarSample(val timestamp: Long, val ear: Float, val isClosed: Boolean)
+    private data class CalibrationSample(val sigma: Float, val ear: Float, val yaw: Float, val pitch: Float)
+
+    /**
+     * 필기 활동량(writingActivity) 보조 지표를 수용하도록 analyze 확장
+     */
+    fun analyze(result: FaceLandmarkerResult?, writingActivity: Float = 0f): GazeResult {
+        val now = System.currentTimeMillis()
+
+        // === [모듈 1] 얼굴 미감지 시 스마트 프레임 유예 버퍼 처리 ===
         if (result == null || result.faceLandmarks().isEmpty()) {
-            return GazeResult(state = "ABSENT", saccadeRate = 0f, deviation = 0f)
+            val bufferedResult = gracePeriodBuffer.handleFaceAbsent(now, writingActivity)
+            if (bufferedResult != null) {
+                return bufferedResult
+            }
+            return GazeResult(state = "ABSENT", saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
         }
 
         val landmarks = result.faceLandmarks()[0]
         if (landmarks.size < 478) {
-            return GazeResult(state = "ERROR", saccadeRate = 0f, deviation = 0f)
+            return GazeResult(state = "ERROR", saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
         }
 
-        // MediaPipe Face Mesh indices for iris centers
-        val leftIris = PointF(landmarks[468].x(), landmarks[468].y())
-        val rightIris = PointF(landmarks[473].x(), landmarks[473].y())
+        // === 1. One Euro Filter 적용 후 홍채 좌표 ===
+        val rawLeftIris = PointF(landmarks[468].x(), landmarks[468].y())
+        val rawRightIris = PointF(landmarks[473].x(), landmarks[473].y())
 
-        val now = System.currentTimeMillis()
-        history.add(GazeData(now, leftIris, rightIris))
+        val leftIris = PointF(
+            filterLeftX.filter(rawLeftIris.x, now),
+            filterLeftY.filter(rawLeftIris.y, now)
+        )
+        val rightIris = PointF(
+            filterRightX.filter(rawRightIris.x, now),
+            filterRightY.filter(rawRightIris.y, now)
+        )
+
+        // === 2. EAR (Eye Aspect Ratio) 계산 ===
+        val leftEar = calculateEar(landmarks, LEFT_EYE_INDICES)
+        val rightEar = calculateEar(landmarks, RIGHT_EYE_INDICES)
+        val ear = (leftEar + rightEar) / 2f
+
+        // EAR 히스토리 관리
+        val isClosed = ear < earBlinkThreshold
+        earHistory.add(EarSample(now, ear, isClosed))
+        earHistory.removeAll { now - it.timestamp > earWindowMs }
+
+        // 깜빡임 감지 (EAR이 임계값 아래로 떨어졌다 올라올 때)
+        if (isClosed && (now - lastBlinkTimestamp > 200)) {
+            blinkCount++
+            lastBlinkTimestamp = now
+        }
+
+        // 일시적인 깜빡임 감지용 감김 시작 시간 측정
+        if (isClosed) {
+            if (eyeClosedStartTime == 0L) {
+                eyeClosedStartTime = now
+            }
+        } else {
+            eyeClosedStartTime = 0L
+        }
+
+        // === 3. Head Pose (간이 Yaw/Pitch 추정) ===
+        val yaw = estimateYaw(landmarks)
+        val pitch = estimatePitch(landmarks)
+
+        // === [모듈 2] 탈출 트리거 작동 여부 확인 및 버퍼 갱신 ===
+        gracePeriodBuffer.updateOrResetBuffer(now, yaw, pitch)
+
+        // === 4. 히스토리에 필터링된 데이터 추가 ===
+        history.add(GazeData(now, leftIris, rightIris, ear, yaw, pitch))
         history.removeAll { now - it.timestamp > windowMs }
 
-        if (history.size < 2) {
-            return GazeResult(state = "CALIBRATING", saccadeRate = 0f, deviation = 0f)
-        }
+        // === 5. 캘리브레이션 단계 ===
+        if (isCalibrating) {
+            if (calibrationStartTime == 0L) calibrationStartTime = now
 
-        // Calculate current eye distance for normalization (scale-invariant)
-        val eyeDistance = distance(leftIris, rightIris)
-        val scale = if (eyeDistance > 0) eyeDistance else 1.0f
-
-        // Calculate Saccade Rate (rapid movements)
-        var saccadeCount = 0
-        for (i in 1 until history.size) {
-            val prev = history[i-1]
-            val curr = history[i]
-            val dist = distance(prev.leftIris, curr.leftIris) + distance(prev.rightIris, curr.rightIris)
-            // Normalize distance by eye distance
-            if ((dist / scale) > SACCADE_THRESHOLD) {
-                saccadeCount++
+            if (now - calibrationStartTime < calibrationDurationMs) {
+                val sigma = calculateCurrentSigma(leftIris)
+                calibrationSamples.add(CalibrationSample(sigma, ear, yaw, pitch))
+                return GazeResult(state = "CALIBRATING", saccadeRate = 0f, deviation = 0f, ear = ear, yaw = yaw, pitch = pitch)
+            } else {
+                finalizeCalibration()
             }
         }
 
-        // Calculate Standard Deviation (σ) for left eye as representative
-        val meanLeftX = history.map { it.leftIris.x }.average()
-        val meanLeftY = history.map { it.leftIris.y }.average()
-        val varianceLeft = history.map { 
-            val dx = it.leftIris.x - meanLeftX
-            val dy = it.leftIris.y - meanLeftY
-            dx*dx + dy*dy
-        }.average()
-        val sigma = sqrt(varianceLeft).toFloat()
-        val normalizedSigma = sigma / scale
-
-        val saccadeRate = saccadeCount.toFloat() / (windowMs / 1000)
-
-        // State determination based on plan with normalized metrics
-        val state = when {
-            saccadeRate < 0.5f && normalizedSigma < SIGMA_SPACING_OUT -> "SPACING_OUT"
-            saccadeRate < 0.5f && normalizedSigma < SIGMA_THINKING -> "THINKING"
-            saccadeRate >= 1.0f && normalizedSigma > SIGMA_DISTRACTED -> "DISTRACTED"
-            else -> "FOCUSED"
+        if (history.size < 3) {
+            return GazeResult(state = "CALIBRATING", saccadeRate = 0f, deviation = 0f, ear = ear, yaw = yaw, pitch = pitch)
         }
 
-        return GazeResult(state = state, saccadeRate = saccadeRate, deviation = normalizedSigma)
+        // === 6. PERCLOS 계산 (1분간 눈감김 비율) ===
+        val perclos = if (earHistory.isNotEmpty()) {
+            earHistory.count { it.isClosed }.toFloat() / earHistory.size
+        } else 0f
+
+        // === 7. I-VT 속도 기반 Saccade Rate ===
+        val eyeDistance = distance(leftIris, rightIris)
+        val scale = if (eyeDistance > 0) eyeDistance else 1.0f
+
+        var saccadeCount = 0
+        for (i in 1 until history.size) {
+            val prev = history[i - 1]
+            val curr = history[i]
+            val dist = distance(prev.leftIris, curr.leftIris) + distance(prev.rightIris, curr.rightIris)
+            val dt = (curr.timestamp - prev.timestamp) / 1000f
+            if (dt > 0) {
+                val velocity = (dist / scale) / dt
+                if (velocity > saccadeVelocityThreshold) saccadeCount++
+            }
+        }
+        val saccadeRate = saccadeCount.toFloat() / (windowMs / 1000)
+
+        // === 8. 표준편차 (필터링된 좌표 기반) ===
+        val normalizedSigma = calculateCurrentSigma(leftIris) / scale
+
+        // === 9. 상태 판별 (다중 지표 복합 판단 - 휴대폰 거치각을 반영한 상대 Yaw/Pitch 편차 적용) ===
+        val relativeYaw = yaw - baselineYaw
+        val relativePitch = pitch - baselinePitch
+
+        var state = determineState(
+            saccadeRate = saccadeRate,
+            sigma = normalizedSigma,
+            ear = ear,
+            perclos = perclos,
+            yaw = relativeYaw,
+            pitch = relativePitch,
+            writingActivity = writingActivity
+        )
+
+        // 일시적인 깜빡임/감김(1000ms 미만)에 대한 노이즈 필터 적용
+        // 정상적인 눈 깜빡임 구간 동안은 몰입 스코어(lastValidGazeState)를 보존하여 오판율 제로화
+        if (isClosed && eyeClosedStartTime != 0L) {
+            val closedDuration = now - eyeClosedStartTime
+            if (closedDuration >= 3000L) {
+                // 3초 이상 눈 감고 있으면 즉시 수면 판정
+                state = "FALLING_ASLEEP"
+            } else if (closedDuration < 1000L) {
+                state = lastValidGazeState
+            }
+        } else if (!isClosed) {
+            lastValidGazeState = state
+        }
+
+        // 다음 유예 버퍼를 위한 상태 캐싱 (보정된 각도인 relativePitch 적용)
+        gracePeriodBuffer.cacheValidState(state, relativePitch)
+
+        return GazeResult(
+            state = state,
+            saccadeRate = saccadeRate,
+            deviation = normalizedSigma,
+            ear = ear,
+            yaw = relativeYaw,
+            pitch = relativePitch
+        )
+    }
+
+    private fun determineState(
+        saccadeRate: Float,
+        sigma: Float,
+        ear: Float,
+        perclos: Float,
+        yaw: Float,
+        pitch: Float,
+        writingActivity: Float
+    ): String {
+        val isDeepStudyPose = pitch < -15f
+
+        // === [모듈 3] 고개 깊게 숙임 자세 시, 상황별 가중치 몰입 스코어 판단 ===
+        if (isDeepStudyPose && history.size >= 3) {
+            val headStability = headPoseStabilizer.calculateHeadStability(history)
+            val deepFocused = writingAssessor.assessDeepStudyFocused(headStability, writingActivity)
+            if (deepFocused) {
+                return "FOCUSED"
+            }
+        }
+
+        // 우선순위 1: 졸음 (PERCLOS > 20% 또는 EAR 장시간 저하)
+        if (perclos > PERCLOS_DROWSY_THRESHOLD) return "DROWSY"
+
+        // 우선순위 2: 고개 돌림 (역발상 로직 적용: 정면 응시 감점)
+        // 엄격한 이탈(15도) 대신 조금 느슨한 각도로 경고(BALANCED_ADJUSTING)
+        if (abs(yaw) > YAW_DISTRACTED_THRESHOLD || pitch > PITCH_LOOKING_PHONE_THRESHOLD) {
+            // GracePeriodBuffer가 있으므로 일단 BALANCED_ADJUSTING으로 판단.
+            // 버퍼가 없거나 계속 유지되면 점차 감점될 수 있도록 상태 세분화
+            return "BALANCED_ADJUSTING"
+        }
+
+        // 우선순위 3: 시선 기반 판별 (필기량으로 미세 보정)
+        val isSpacingOut = saccadeRate < 0.5f && sigma < sigmaSpacingOut
+        val isThinking = saccadeRate < 0.5f && sigma < sigmaThinking
+        val isGazeDistracted = saccadeRate >= 1.0f && sigma > sigmaDistracted
+
+        return when {
+            isSpacingOut && writingActivity < 0.2f -> "MAINTAINING"
+            isThinking -> "THINKING"
+            isGazeDistracted && writingActivity < 0.3f -> "DISTRACTED"
+            else -> "FOCUSED"
+        }
+    }
+
+    /** EAR 수식: (|p2-p6| + |p3-p5|) / (2 * |p1-p4|) */
+    private fun calculateEar(
+        landmarks: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>,
+        indices: IntArray
+    ): Float {
+        val p1 = PointF(landmarks[indices[0]].x(), landmarks[indices[0]].y())
+        val p2 = PointF(landmarks[indices[1]].x(), landmarks[indices[1]].y())
+        val p3 = PointF(landmarks[indices[2]].x(), landmarks[indices[2]].y())
+        val p4 = PointF(landmarks[indices[3]].x(), landmarks[indices[3]].y())
+        val p5 = PointF(landmarks[indices[4]].x(), landmarks[indices[4]].y())
+        val p6 = PointF(landmarks[indices[5]].x(), landmarks[indices[5]].y())
+
+        val vertical1 = distance(p2, p6)
+        val vertical2 = distance(p3, p5)
+        val horizontal = distance(p1, p4)
+        return if (horizontal > 0) (vertical1 + vertical2) / (2f * horizontal) else 0f
+    }
+
+    /** 간이 Yaw 추정: 코 끝과 양쪽 눈 중점의 수평 편차 비율 */
+    private fun estimateYaw(landmarks: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>): Float {
+        val noseTip = landmarks[1].x()
+        val leftEyeOuter = landmarks[33].x()
+        val rightEyeOuter = landmarks[263].x()
+        val eyeMidX = (leftEyeOuter + rightEyeOuter) / 2f
+        val eyeWidth = abs(rightEyeOuter - leftEyeOuter)
+        return if (eyeWidth > 0) ((noseTip - eyeMidX) / eyeWidth) * 90f else 0f
+    }
+
+    /** 간이 Pitch 추정: 코 끝과 눈-턱 수직 비율 */
+    private fun estimatePitch(landmarks: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>): Float {
+        val noseTipY = landmarks[1].y()
+        val eyeMidY = (landmarks[33].y() + landmarks[263].y()) / 2f
+        val chinY = landmarks[152].y()
+        val faceHeight = chinY - eyeMidY
+        return if (faceHeight > 0) {
+            val noseRatio = (noseTipY - eyeMidY) / faceHeight
+            (noseRatio - 0.55f) * 180f // 정면 기준 대비 편차를 각도로 변환
+        } else 0f
+    }
+
+    private fun calculateCurrentSigma(leftIris: PointF): Float {
+        if (history.size < 2) return 0f
+        val meanX = history.map { it.leftIris.x }.average()
+        val meanY = history.map { it.leftIris.y }.average()
+        val variance = history.map {
+            val dx = it.leftIris.x - meanX
+            val dy = it.leftIris.y - meanY
+            dx * dx + dy * dy
+        }.average()
+        return sqrt(variance).toFloat()
+    }
+
+    private fun finalizeCalibration() {
+        isCalibrating = false
+        if (calibrationSamples.isEmpty()) return
+
+        baselineSigma = calibrationSamples.map { it.sigma }.average().toFloat()
+        baselineEar = calibrationSamples.map { it.ear }.average().toFloat()
+        baselineYaw = calibrationSamples.map { it.yaw }.average().toFloat()
+        baselinePitch = calibrationSamples.map { it.pitch }.average().toFloat()
+
+        // Baseline 기반 동적 임계값 설정
+        if (baselineSigma > 0.001f) {
+            sigmaSpacingOut = baselineSigma * 1.5f
+            sigmaThinking = baselineSigma * 4.0f
+            sigmaDistracted = baselineSigma * 6.0f
+        }
+        if (baselineEar > 0.1f) {
+            earBlinkThreshold = baselineEar * 0.7f
+        }
     }
 
     fun reset() {
         history.clear()
+        earHistory.clear()
+        calibrationSamples.clear()
+        isCalibrating = true
+        calibrationStartTime = 0L
+        blinkCount = 0
+        lastBlinkTimestamp = 0L
+        filterLeftX.reset()
+        filterLeftY.reset()
+        filterRightX.reset()
+        filterRightY.reset()
+        saccadeVelocityThreshold = DEFAULT_VELOCITY_THRESHOLD
+        sigmaSpacingOut = DEFAULT_SIGMA_SPACING_OUT
+        sigmaThinking = DEFAULT_SIGMA_THINKING
+        sigmaDistracted = DEFAULT_SIGMA_DISTRACTED
+        earBlinkThreshold = DEFAULT_EAR_BLINK
+        gracePeriodBuffer.reset()
+        baselineYaw = 0f
+        baselinePitch = 0f
+        eyeClosedStartTime = 0L
+        lastValidGazeState = "FOCUSED"
     }
 
     private fun distance(p1: PointF, p2: PointF): Float {
         val dx = p1.x - p2.x
         val dy = p1.y - p2.y
-        return sqrt(dx*dx + dy*dy)
+        return sqrt(dx * dx + dy * dy)
+    }
+
+    // ==========================================
+    // 리팩토링 모듈형 도메인 컴포넌트 정의
+    // ==========================================
+
+    /**
+     * 모듈 1: 스마트 프레임 유예 버퍼 (Grace Period Buffer)
+     * 얼굴 유실이나 일시적 가림 시, 가중치가 검증된 직전 상태 캐싱 및 유예 제어
+     */
+    private class GracePeriodBuffer {
+        private var lastFaceDetectedTime = 0L
+        private var lastKnownValidState = "FOCUSED"
+        private var lastKnownValidPitch = 0f
+
+        fun handleFaceAbsent(now: Long, writingActivity: Float): GazeResult? {
+            val elapsed = now - lastFaceDetectedTime
+            // 오염 방지: 직전 상태가 집중이었고 깊은 숙임 자세였을 때, 4.5초 이내라면 집중 상태 유지
+            // (추가로 펜 필기 동작 100% 모드: 필기 동작이 활발하면 얼굴이 유실되어도 몰입으로 판단 보완)
+            val isEligibleForGrace = lastKnownValidState == "FOCUSED" || writingActivity > 0.4f
+            val isPitchedDeep = lastKnownValidPitch < -15f
+
+            if (isEligibleForGrace && isPitchedDeep && elapsed <= 4500L) {
+                return GazeResult(
+                    state = "FOCUSED",
+                    saccadeRate = 0f,
+                    deviation = 0f,
+                    ear = 0f,
+                    yaw = 0f,
+                    pitch = lastKnownValidPitch
+                )
+            }
+            return null
+        }
+
+        fun updateOrResetBuffer(now: Long, yaw: Float, pitch: Float) {
+            // 탈출 트리거: 고개를 들거나 좌우로 크게 회전하면 유예 버퍼 강제 파괴
+            val isEscaped = abs(yaw) > YAW_DISTRACTED_THRESHOLD * 1.5f || pitch > -5f
+            if (isEscaped) {
+                lastFaceDetectedTime = 0L
+            } else {
+                lastFaceDetectedTime = now
+            }
+        }
+
+        fun cacheValidState(state: String, pitch: Float) {
+            if (state != "ABSENT") {
+                lastKnownValidState = state
+                lastKnownValidPitch = pitch
+            }
+        }
+
+        fun reset() {
+            lastFaceDetectedTime = 0L
+            lastKnownValidState = "FOCUSED"
+            lastKnownValidPitch = 0f
+        }
+    }
+
+    /**
+     * 모듈 2: 머리 자세 안정도 측정기 (Head Pose Stabilizer)
+     * Yaw와 Pitch 두 개 축의 분산의 제곱합을 구하여 2차원 Euclidean 다축 표준편차 산출
+     */
+    private class HeadPoseStabilizer {
+        fun calculateHeadStability(historyList: List<GazeData>): Float {
+            if (historyList.isEmpty()) return 99f
+            val meanYaw = historyList.map { it.yaw }.average()
+            val meanPitch = historyList.map { it.pitch }.average()
+
+            val varianceSum = historyList.map {
+                val dyaw = it.yaw - meanYaw
+                val dpitch = it.pitch - meanPitch
+                dyaw * dyaw + dpitch * dpitch
+            }.average()
+
+            return sqrt(varianceSum).toFloat()
+        }
+    }
+
+    /**
+     * 모듈 3: 필기 동작 상황별 가중치 평가기 (Writing Assessor)
+     * 머리 안정도(40% 기여)와 필기 활동량(60% 기여)을 동적으로 결합하여 최종 몰입 여부 판단
+     */
+    private class WritingAssessor {
+        fun assessDeepStudyFocused(headStability: Float, writingActivity: Float): Boolean {
+            // 머리 안정도 점수 정규화 (1.0도 이하면 최댓값 1.0f 기여, 10.0도 이상이면 최솟값 0.0f 기여)
+            val poseScore = (1.0f - ((headStability - 1.0f) / 9.0f).coerceIn(0.0f, 1.0f))
+
+            // 가중치 합성 점수 = (머리 안정성 * 40%) + (필기 활동량 * 60%)
+            val compositeScore = (poseScore * WEIGHT_DEEP_POSE) + (writingActivity * WEIGHT_DEEP_PEN)
+
+            // 합성 몰입 임계값 돌파 시 FOCUSED (사색형 고요 몰입은 펜이 0f여도 poseScore가 1f이므로 0.4를 턱걸이 충족하여 구제됨)
+            return compositeScore >= 0.4f
+        }
     }
 
     companion object {
-        // Thresholds normalized by eye distance
-        const val SACCADE_THRESHOLD = 0.5f
-        const val SIGMA_SPACING_OUT = 0.05f
-        const val SIGMA_THINKING = 0.15f
-        const val SIGMA_DISTRACTED = 0.2f
+        // EAR 랜드마크 인덱스 (MediaPipe 478-point)
+        private val LEFT_EYE_INDICES = intArrayOf(33, 159, 158, 133, 153, 145)
+        private val RIGHT_EYE_INDICES = intArrayOf(362, 386, 385, 263, 380, 374)
+
+        // 기본 임계값 (캘리브레이션 전 초기값)
+        private const val DEFAULT_VELOCITY_THRESHOLD = 0.1f  // 정규화 속도/초
+        private const val DEFAULT_SIGMA_SPACING_OUT = 0.05f
+        private const val DEFAULT_SIGMA_THINKING = 0.15f
+        private const val DEFAULT_SIGMA_DISTRACTED = 0.2f
+        private const val DEFAULT_EAR_BLINK = 0.2f
+
+        // Head Pose 임계값 (역발상 로직 적용)
+        private const val YAW_DISTRACTED_THRESHOLD = 15f    // 좌우 15도
+        private const val PITCH_LOOKING_PHONE_THRESHOLD = -5f  // 정면(폰) 응시 페널티 기준
+
+        // PERCLOS 임계값
+        private const val PERCLOS_DROWSY_THRESHOLD = 0.3f   // 1분 내 30% 이상 눈감김
+
+        // 상황별 기여도 가중치 상수
+        private const val WEIGHT_DEEP_POSE = 0.4f           // 숙임 시 머리 안정도 비중 (40%)
+        private const val WEIGHT_DEEP_PEN = 0.6f            // 숙임 시 필기 활동량 비중 (60%)
     }
 }
 
-data class GazeResult(val state: String, val saccadeRate: Float, val deviation: Float)
+data class GazeResult(
+    var state: String,
+    val saccadeRate: Float,
+    val deviation: Float,
+    val ear: Float = 0f,
+    val yaw: Float = 0f,
+    val pitch: Float = 0f
+)

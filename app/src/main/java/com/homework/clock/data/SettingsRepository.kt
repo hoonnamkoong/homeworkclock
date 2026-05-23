@@ -9,11 +9,17 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(val context: Context) {
     private val SCRIPT_URL_KEY = stringPreferencesKey("script_url")
     private val PARENT_CHAT_ID = stringPreferencesKey("parent_chat_id")
     private val PAIRING_CODE = stringPreferencesKey("pairing_code")
     private val STUDENT_ID = stringPreferencesKey("student_id")
+    private val CONNECTIONS_CONFIG = stringPreferencesKey("connections_config")
+    private val GAZE_LOGGING_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("gaze_logging_enabled")
+
+    val gazeLoggingEnabled: Flow<Boolean> = context.dataStore.data.map {
+        it[GAZE_LOGGING_ENABLED] ?: false
+    }
 
     // 학생 고유 ID (기기 식별용)
     val studentId: Flow<String> = context.dataStore.data.map {
@@ -35,6 +41,17 @@ class SettingsRepository(private val context: Context) {
         it[PAIRING_CODE] ?: ""
     }
 
+    // 대상별 연결 설정 (JSON 포맷)
+    val connectionsConfig: Flow<List<ConnectionConfig>> = context.dataStore.data.map { preferences ->
+        val raw = preferences[CONNECTIONS_CONFIG] ?: "[]"
+        try {
+            val array = org.json.JSONArray(raw)
+            List(array.length()) { i -> ConnectionConfig.fromJson(array.getJSONObject(i)) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     suspend fun saveScriptUrl(url: String) {
         context.dataStore.edit { it[SCRIPT_URL_KEY] = url }
     }
@@ -51,10 +68,47 @@ class SettingsRepository(private val context: Context) {
         context.dataStore.edit { it[STUDENT_ID] = id }
     }
 
+    suspend fun saveConnectionConfig(config: ConnectionConfig) {
+        context.dataStore.edit { preferences ->
+            val raw = preferences[CONNECTIONS_CONFIG] ?: "[]"
+            val array = try { org.json.JSONArray(raw) } catch (e: Exception) { org.json.JSONArray() }
+            val list = MutableList(array.length()) { i -> ConnectionConfig.fromJson(array.getJSONObject(i)) }
+            
+            val index = list.indexOfFirst { it.chatId == config.chatId }
+            if (index >= 0) {
+                list[index] = config
+            } else {
+                list.add(config)
+            }
+            
+            val newArray = org.json.JSONArray()
+            list.forEach { newArray.put(it.toJson()) }
+            preferences[CONNECTIONS_CONFIG] = newArray.toString()
+        }
+    }
+
+    suspend fun removeConnectionConfig(chatId: String) {
+        context.dataStore.edit { preferences ->
+            val raw = preferences[CONNECTIONS_CONFIG] ?: "[]"
+            val array = try { org.json.JSONArray(raw) } catch (e: Exception) { org.json.JSONArray() }
+            val list = MutableList(array.length()) { i -> ConnectionConfig.fromJson(array.getJSONObject(i)) }.filter { it.chatId != chatId }
+            
+            val newArray = org.json.JSONArray()
+            list.forEach { newArray.put(it.toJson()) }
+            preferences[CONNECTIONS_CONFIG] = newArray.toString()
+        }
+    }
+
     suspend fun clearPairing() {
         context.dataStore.edit {
             it.remove(PARENT_CHAT_ID)
             it.remove(PAIRING_CODE)
+        }
+    }
+
+    suspend fun saveGazeLoggingEnabled(enabled: Boolean) {
+        context.dataStore.edit {
+            it[GAZE_LOGGING_ENABLED] = enabled
         }
     }
 }

@@ -6,53 +6,118 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import com.google.mediapipe.framework.image.BitmapImageBuilder
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.vision.core.RunningMode
-import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
+import com.homework.clock.concentration.config.AnalysisConfig
+import com.homework.clock.concentration.engine.ConcentrationManager
+import com.homework.clock.concentration.engine.GazeState
+import com.homework.clock.ml.VisionOrchestrator
+import com.homework.clock.ml.VisionResult
 
 class ConcentrationAnalyzer(
     private val context: Context,
+    private val config: AnalysisConfig = AnalysisConfig.DEFAULT,
+    private val isLoggingEnabled: Boolean = false,
     private val onResult: (FaceLandmarkerResult?) -> Unit
 ) : ImageAnalysis.Analyzer {
 
-    private var faceLandmarker: FaceLandmarker? = null
+    private val concentrationManager = ConcentrationManager(config)
+    private var distractionStartTime = 0L
 
-    init {
-        setupFaceLandmarker()
-    }
+    // 최신 Hand 및 Object 상태 (스레드 안전성 고려)
+    @Volatile var isHandDetected: Boolean = false
+        private set
+    @Volatile var latestObjects: Map<String, Float> = emptyMap()
+        private set
 
-    private fun setupFaceLandmarker() {
-        val baseOptions = BaseOptions.builder()
-            .setModelAssetPath("face_landmarker.task")
-            .build()
+    // 비전 추적 오케스트레이터 (합의안 리팩토링 적용: 단일 VisionResult 래퍼 사용)
+    private val visionOrchestrator = VisionOrchestrator(
+        context,
+        config
+    ) { result ->
+        when (result) {
+            is VisionResult.Success -> {
+                // 백그라운드 스레드에서 수집된 정보들을 상태에 업데이트
+                isHandDetected = result.hasHand
+                latestObjects = result.objects
+                
+                // 손이 감지되면 필기 활동(Writing Activity)으로 간주하여 1.0f 전달
+                val writingActivity = if (isHandDetected) 1.0f else 0.0f
+                
+                // 집중도 엔진 처리
+                val gazeResult = concentrationManager.processResult(result.faceResult, writingActivity)
+                
+                // 역발상 페널티 및 긍정적 보상 (2초 유예 적용)
+                val nowTime = System.currentTimeMillis()
+                val hasDistractingObject = latestObjects.containsKey("cell phone") || latestObjects.containsKey("laptop")
+                
+                if (isHandDetected || hasDistractingObject) {
+                    if (distractionStartTime == 0L) distractionStartTime = nowTime
+                    
+                    // 2초(2000ms) 유예 버퍼: 짧은 손/사물 등장은 무시
+                    if (nowTime - distractionStartTime > 2000L) {
+                        if (hasDistractingObject) {
+                            // 폰이나 노트북을 2초 이상 사용 시 확실한 딴짓
+                            gazeResult.state = GazeState.DISTRACTED.name
+                        } else if (isHandDetected) {
+                            if (gazeResult.state == GazeState.FOCUSED.name || gazeResult.state == GazeState.BALANCED_ADJUSTING.name) {
+                                // 집중 상태에서 손이 2초 이상 인식되면 필기 중으로 간주하여 보상
+                                gazeResult.state = GazeState.ACTIVE_NOTE_TAKING.name
+                            } else if (gazeResult.state == GazeState.MAINTAINING.name || gazeResult.state == GazeState.DISTRACTED.name) {
+                                // 딴짓 중 손이 올라오면 (예: 턱 괴기) 강등
+                                gazeResult.state = GazeState.DISTRACTED.name
+                            }
+                        }
+                    }
+                } else {
+                    // 손이나 사물이 사라지면 타이머 초기화
+                    distractionStartTime = 0L
+                }
 
-        val options = FaceLandmarker.FaceLandmarkerOptions.builder()
-            .setBaseOptions(baseOptions)
-            .setRunningMode(RunningMode.LIVE_STREAM)
-            .setResultListener { result, _ ->
-                onResult(result)
+                // 콜백으로 전달
+                onResult(result.faceResult)
             }
-            .setNumFaces(1)
-            .build()
-
-        try {
-            faceLandmarker = FaceLandmarker.createFromOptions(context, options)
-        } catch (e: Exception) {
-            e.printStackTrace()
+            is VisionResult.Error -> {
+                // 비전 엔진 오류 무시 또는 처리
+            }
         }
     }
+    private var lastAnalyzedTimestamp = 0L
 
     @ExperimentalGetImage
     override fun analyze(imageProxy: ImageProxy) {
+        val now = System.currentTimeMillis()
+        if (now - lastAnalyzedTimestamp < config.minIntervalMs) {
+            imageProxy.close()
+            return
+        }
+        lastAnalyzedTimestamp = now
+
         val mediaImage = imageProxy.image
         if (mediaImage != null) {
             try {
-                val bitmap = imageProxy.toBitmap()
-                val mpImage = BitmapImageBuilder(bitmap).build()
+                val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+                val rawBitmap = imageProxy.toBitmap()
                 
-                val timestamp = System.currentTimeMillis()
-                faceLandmarker?.detectAsync(mpImage, timestamp)
+                val bitmap = if (rotationDegrees != 0) {
+                    val matrix = android.graphics.Matrix().apply {
+                        postRotate(rotationDegrees.toFloat())
+                    }
+                    val rotated = Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+                    if (rotated != rawBitmap) {
+                        rawBitmap.recycle()
+                    }
+                    rotated
+                } else {
+                    rawBitmap
+                }
+
+                if (isLoggingEnabled) {
+                    GazeDataLogger.logVideoFrame(bitmap)
+                }
+                
+                val mpImage = BitmapImageBuilder(bitmap).build()
+                visionOrchestrator.processFrameAsync(mpImage, now)
+                
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -61,11 +126,6 @@ class ConcentrationAnalyzer(
     }
 
     fun release() {
-        try {
-            faceLandmarker?.close()
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        faceLandmarker = null
+        visionOrchestrator.release()
     }
 }

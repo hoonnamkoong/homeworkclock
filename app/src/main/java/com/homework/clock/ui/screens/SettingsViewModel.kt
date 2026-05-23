@@ -11,13 +11,15 @@ import com.homework.clock.data.TelegramService
 import com.homework.clock.utils.NotificationHelper
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.homework.clock.concentration.engine.ConcentrationManager
+import com.homework.clock.concentration.config.AnalysisConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.UUID
 
 class SettingsViewModel(
     private val repository: SettingsRepository,
-    private val concentrationDao: ConcentrationDao
+    private val concentrationDao: ConcentrationDao,
+    val analysisConfig: AnalysisConfig = AnalysisConfig.DEFAULT
 ) : ViewModel() {
     // --- 설정 화면 관련 상태 ---
     val subjects = MutableStateFlow(listOf("수학", "영어", "국어", "과학", "사회"))
@@ -41,8 +43,27 @@ class SettingsViewModel(
     val isParentConnected = shareManager.isParentConnected
     val connections = shareManager.connections
     val isLoading = shareManager.isLoading
+    val connectionsConfig = shareManager.connectionsConfig
+    val pendingTargetName = shareManager.pendingTargetName
+    
+    val gazeLoggingEnabled = repository.gazeLoggingEnabled.stateIn(
+        viewModelScope, 
+        SharingStarted.Eagerly, 
+        false
+    )
 
     fun fetchConnections() { shareManager.fetchConnections() }
+    fun saveConnectionConfig(config: com.homework.clock.data.ConnectionConfig) { shareManager.saveConnectionConfig(config) }
+    fun removeConnectionConfig(chatId: String) { shareManager.removeConnectionConfig(chatId) }
+    
+    fun toggleGazeLogging(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.saveGazeLoggingEnabled(enabled)
+        }
+    }
+
+    // --- 화면 네비게이션 탭 상태 ---
+    val selectedTab = MutableStateFlow(0)
 
     // --- 타이머 화면 관련 상태 ---
     private val _confirmedTasks = MutableStateFlow<List<HomeworkTask>>(emptyList())
@@ -54,7 +75,7 @@ class SettingsViewModel(
     val showCompletionDialog = MutableStateFlow(false)
     
     // 집중도 관련 상태
-    private val concentrationManager = ConcentrationManager()
+    private val concentrationManager = ConcentrationManager(analysisConfig)
     val currentConcentrationState = MutableStateFlow("CALIBRATING")
     val currentConcentrationScore = MutableStateFlow(100)
     
@@ -106,7 +127,7 @@ class SettingsViewModel(
         currentSubject.value = task.subject
         currentCategory.value = task.category
         currentTime.value = task.totalSeconds / 60
-        currentReminders.value = task.alertSecondsList.map { (task.totalSeconds - it) / 60 }.toSet()
+        currentReminders.value = task.alertSecondsList.map { it / 60 }.toSet()
     }
 
     fun cancelEdit() { resetSelection() }
@@ -121,7 +142,7 @@ class SettingsViewModel(
         val sub = currentSubject.value ?: return
         val cat = currentCategory.value ?: "기타"
         val totalSec = currentTime.value * 60
-        val alerts = currentReminders.value.map { (currentTime.value - it) * 60 }.filter { it > 0 }
+        val alerts = currentReminders.value.map { it * 60 }.filter { it > 0 && it < totalSec }
         
         val newTask = HomeworkTask(sub, cat, totalSec, alerts)
         
@@ -155,7 +176,10 @@ class SettingsViewModel(
         viewModelScope.launch { repository.saveScriptUrl(url) }
     }
 
-    fun startPairing() { shareManager.startPairing() }
+    fun startPairing(targetName: String) { shareManager.startPairing(targetName) }
+    private var accumulatedFocusedSeconds = 0L
+    private var accumulatedDistractedSeconds = 0L
+
     fun disconnectParent() { shareManager.disconnectParent() }
     fun getPairingDeepLink(): String = shareManager.getPairingDeepLink()
 
@@ -172,36 +196,65 @@ class SettingsViewModel(
         isRunning.value = true
         inactivitySeconds.value = 0
         isSleepMode.value = false
+        accumulatedFocusedSeconds = 0L
+        accumulatedDistractedSeconds = 0L
         sendTelegramMessage("${task.subject} ${task.category} ${task.totalSeconds / 60}분 과제를 시작합니다.")
+        
+        // 개발자 백데이터 로깅 시작
+        if (gazeLoggingEnabled.value) {
+            com.homework.clock.ml.GazeDataLogger.startSession(repository.context)
+        }
+
         startTimerLoop()
     }
 
     private fun startTimerLoop() {
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
+            var lastUpdateTime = System.currentTimeMillis()
+            var timeAccumulator = 0L
+
             while (isRunning.value && currentTaskTimeLeft.value > 0) {
-                delay(1000L)
-                currentTaskTimeLeft.value -= 1
-                inactivitySeconds.value += 1
+                delay(100L) 
                 
-                currentTask.value?.let { task ->
-                    if (task.alertSecondsList.contains(currentTaskTimeLeft.value)) {
-                        notificationHelper?.showNotification(
-                            "미리 알림",
-                            "${task.subject} 종료까지 ${currentTaskTimeLeft.value / 60}분 남았습니다!",
-                            isCompletion = false
-                        )
+                val now = System.currentTimeMillis()
+                val elapsed = now - lastUpdateTime
+                lastUpdateTime = now
+                
+                timeAccumulator += elapsed
+
+                while (timeAccumulator >= 1000L && currentTaskTimeLeft.value > 0) {
+                    timeAccumulator -= 1000L
+                    
+                    currentTaskTimeLeft.value -= 1
+                    inactivitySeconds.value += 1
+                    
+                    // 1초 단위로 착석(Endurance) 여부 판별 (ABSENT면 이탈, 그 외는 착석 유지)
+                    if (currentConcentrationState.value == "ABSENT") {
+                        accumulatedDistractedSeconds++
+                    } else {
+                        accumulatedFocusedSeconds++
                     }
-                }
-
-                if (inactivitySeconds.value >= 60) isSleepMode.value = true
-
-                if (currentTaskTimeLeft.value <= 0L) {
-                    isRunning.value = false
-                    showCompletionDialog.value = true
-                    isSleepMode.value = false
+                    
                     currentTask.value?.let { task ->
-                        notificationHelper?.showNotification("과제 완료", "${task.subject} 시간이 종료되었습니다!", isCompletion = true)
+                        if (task.alertSecondsList.contains(currentTaskTimeLeft.value)) {
+                            notificationHelper?.showNotification(
+                                "미리 알림",
+                                "${task.subject} 종료까지 ${currentTaskTimeLeft.value / 60}분 남았습니다!",
+                                isCompletion = false
+                            )
+                        }
+                    }
+
+                    if (inactivitySeconds.value >= 60) isSleepMode.value = true
+
+                    if (currentTaskTimeLeft.value <= 0L) {
+                        isRunning.value = false
+                        showCompletionDialog.value = true
+                        isSleepMode.value = false
+                        currentTask.value?.let { task ->
+                            notificationHelper?.showNotification("과제 완료", "${task.subject} 시간이 종료되었습니다!", isCompletion = true)
+                        }
                     }
                 }
             }
@@ -211,11 +264,13 @@ class SettingsViewModel(
     fun stopTimer() {
         isRunning.value = false
         timerJob?.cancel()
+        com.homework.clock.ml.GazeDataLogger.stopSession()
     }
 
     fun finishEarly() {
         isRunning.value = false
         timerJob?.cancel()
+        com.homework.clock.ml.GazeDataLogger.stopSession()
         showCompletionDialog.value = true
     }
 
@@ -232,9 +287,9 @@ class SettingsViewModel(
                 ConcentrationRecord(
                     timestamp = now,
                     subject = subject,
-                    score = score,
-                    focusedSeconds = 0L,
-                    distractedSeconds = 0L
+                    score = score, // 인지 몰입도 (Depth)
+                    focusedSeconds = accumulatedFocusedSeconds, // 착석 시간 (Endurance 판별용)
+                    distractedSeconds = accumulatedDistractedSeconds // 부재 시간
                 )
             )
         }
@@ -272,21 +327,46 @@ class SettingsViewModel(
         val gazeResult = concentrationManager.processResult(result)
         currentConcentrationState.value = gazeResult.state
         currentConcentrationScore.value = concentrationManager.getAverageScore()
+
+        // 프레임 로그 기록
+        if (gazeLoggingEnabled.value) {
+            com.homework.clock.ml.GazeDataLogger.logFrame(
+                result, 
+                currentConcentrationScore.value, 
+                gazeResult.state
+            )
+        }
+    }
+
+    fun resetTimerState(keepTasks: Boolean = false) {
+        isRunning.value = false
+        timerJob?.cancel()
+        timerJob = null
+        com.homework.clock.ml.GazeDataLogger.stopSession()
+        currentIndex.value = 0
+        currentTaskTimeLeft.value = 0L
+        showCompletionDialog.value = false
+        if (!keepTasks) {
+            _confirmedTasks.value = emptyList()
+            resetSelection()
+        }
+        recalibrate()
     }
 
     private fun sendTelegramMessage(message: String) {
-        shareManager.sendMessage(message)
+        shareManager.sendTimerMessage(message)
     }
 }
 
 class SettingsViewModelFactory(
     private val repository: SettingsRepository,
-    private val concentrationDao: ConcentrationDao
+    private val concentrationDao: ConcentrationDao,
+    private val analysisConfig: AnalysisConfig = AnalysisConfig.DEFAULT
 ) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         if (modelClass.isAssignableFrom(SettingsViewModel::class.java)) {
             @Suppress("UNCHECKED_CAST")
-            return SettingsViewModel(repository, concentrationDao) as T
+            return SettingsViewModel(repository, concentrationDao, analysisConfig) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

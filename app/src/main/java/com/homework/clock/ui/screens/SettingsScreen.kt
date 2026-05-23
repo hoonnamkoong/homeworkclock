@@ -156,6 +156,7 @@ fun SettingsScreen(
                         Text("집중도 분석", color = TextSecondary, fontSize = 14.sp)
                         var concentrationEnabled by remember { mutableStateOf(true) }
                         var realtimeFeedbackEnabled by remember { mutableStateOf(false) }
+                        val gazeLoggingEnabled by viewModel.gazeLoggingEnabled.collectAsState()
                         
                         HcCard(modifier = Modifier.fillMaxWidth()) {
                             Column {
@@ -179,6 +180,13 @@ fun SettingsScreen(
                                     ) {
                                         Text("👀 눈 운동 다시 하기", fontSize = 14.sp)
                                     }
+                                    
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    HcToggleRow(
+                                        label = "🛠️ [개발용] 로 데이터 & 영상 보존",
+                                        checked = gazeLoggingEnabled,
+                                        onCheckedChange = { viewModel.toggleGazeLogging(it) }
+                                    )
                                 }
                             }
                         }
@@ -313,7 +321,7 @@ fun ParentConnectDialog(
                     context.startActivity(android.content.Intent.createChooser(intent, "부모님께 보내기"))
                 }) { Text("📲 링크 보내기") }
             } else {
-                TextButton(onClick = { viewModel.startPairing() }) {
+                TextButton(onClick = { viewModel.startPairing("부모님") }) {
                     Text("연결 시작")
                 }
             }

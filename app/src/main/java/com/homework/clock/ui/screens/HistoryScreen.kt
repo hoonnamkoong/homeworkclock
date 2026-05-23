@@ -1,19 +1,38 @@
 package com.homework.clock.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,6 +42,8 @@ import com.homework.clock.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.*
 
+data class ChartPoint(val label: String, val value: Float)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HistoryScreen(
@@ -30,7 +51,113 @@ fun HistoryScreen(
     onBack: () -> Unit
 ) {
     val records by viewModel.allRecords.collectAsState()
+
+    // 1. 전체 평균 집중도 계산
     val averageScore = if (records.isEmpty()) 0 else records.map { it.score }.average().toInt()
+
+    // 2. 오늘의 평균 집중도 계산
+    val todayStart = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val todayRecords = records.filter { it.timestamp >= todayStart }
+    val todayAverageScore = if (todayRecords.isEmpty()) 0 else todayRecords.map { it.score }.average().toInt()
+
+    // 3. 집중도 분석 필터 상태
+    var isAnalysisExpanded by remember { mutableStateOf(false) }
+    var mainFilter by remember { mutableStateOf("ALL") } // "ALL", "SUBJECT"
+    val subjects = remember(records) { records.map { it.subject }.distinct() }
+    var selectedSubject by remember { mutableStateOf<String?>(null) }
+    var periodUnit by remember { mutableStateOf("DAILY") } // "DAILY", "WEEKLY", "MONTHLY"
+
+    // 과목 필터링이 활성화되었을 때, 선택 과목이 비어있다면 첫 과목 기본 설정
+    LaunchedEffect(mainFilter, subjects) {
+        if (mainFilter == "SUBJECT" && selectedSubject == null && subjects.isNotEmpty()) {
+            selectedSubject = subjects.first()
+        }
+    }
+
+    val filteredRecords = remember(records, mainFilter, selectedSubject) {
+        if (mainFilter == "SUBJECT" && selectedSubject != null) {
+            records.filter { it.subject == selectedSubject }
+        } else {
+            records
+        }
+    }
+
+    // 4. 차트 포인트 계산
+    val chartPoints = remember(filteredRecords, periodUnit) {
+        when (periodUnit) {
+            "DAILY" -> {
+                (0..6).map { dayOffset ->
+                    val cal = Calendar.getInstance().apply {
+                        add(Calendar.DAY_OF_YEAR, -dayOffset)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val dayStart = cal.timeInMillis
+                    val dayEnd = cal.apply { add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
+
+                    val dayRecords = filteredRecords.filter { it.timestamp in dayStart until dayEnd }
+                    val avgScore = if (dayRecords.isEmpty()) 0f else dayRecords.map { it.score }.average().toFloat()
+
+                    val labelFormat = SimpleDateFormat("M/d", Locale.getDefault())
+                    ChartPoint(labelFormat.format(Date(dayStart)), avgScore)
+                }.reversed()
+            }
+            "WEEKLY" -> {
+                (0..3).map { weekOffset ->
+                    val calStart = Calendar.getInstance().apply {
+                        add(Calendar.WEEK_OF_YEAR, -weekOffset)
+                        set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val weekStart = calStart.timeInMillis
+                    val weekEnd = Calendar.getInstance().apply {
+                        timeInMillis = weekStart
+                        add(Calendar.WEEK_OF_YEAR, 1)
+                    }.timeInMillis
+
+                    val weekRecords = filteredRecords.filter { it.timestamp in weekStart until weekEnd }
+                    val avgScore = if (weekRecords.isEmpty()) 0f else weekRecords.map { it.score }.average().toFloat()
+
+                    val labelFormat = SimpleDateFormat("M/d", Locale.getDefault())
+                    ChartPoint("${labelFormat.format(Date(weekStart))}~", avgScore)
+                }.reversed()
+            }
+            else -> { // "MONTHLY"
+                (0..5).map { monthOffset ->
+                    val calStart = Calendar.getInstance().apply {
+                        add(Calendar.MONTH, -monthOffset)
+                        set(Calendar.DAY_OF_MONTH, 1)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val monthStart = calStart.timeInMillis
+                    val monthEnd = Calendar.getInstance().apply {
+                        timeInMillis = monthStart
+                        add(Calendar.MONTH, 1)
+                    }.timeInMillis
+
+                    val monthRecords = filteredRecords.filter { it.timestamp in monthStart until monthEnd }
+                    val avgScore = if (monthRecords.isEmpty()) 0f else monthRecords.map { it.score }.average().toFloat()
+
+                    val labelFormat = SimpleDateFormat("M월", Locale.getDefault())
+                    ChartPoint(labelFormat.format(Date(monthStart)), avgScore)
+                }.reversed()
+            }
+        }
+    }
 
     Scaffold(
         containerColor = BgPrimary,
@@ -46,62 +173,467 @@ fun HistoryScreen(
             )
         }
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(bottom = 30.dp)
         ) {
-            // 요약 카드
-            HcCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 16.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // 1. 요약 카드
+            item {
+                HcCard(
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column {
-                        Text("전체 평균 집중도", color = TextSecondary, fontSize = 14.sp)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text("$averageScore 점", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                    }
-                    // 점수에 따른 상태 색상 원
-                    val indicatorColor = when {
-                        averageScore >= 80 -> FocusGreen
-                        averageScore >= 60 -> FocusYellow
-                        else -> FocusRed
-                    }
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .size(24.dp)
-                            .background(indicatorColor, RoundedCornerShape(12.dp))
-                    )
+                            .fillMaxWidth()
+                            .padding(20.dp)
+                    ) {
+                        // 전체 평균 집중도 Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("전체 평균 집중도", color = TextSecondary, fontSize = 13.sp)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text("$averageScore 점", color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                            }
+                            val indicatorColor = when {
+                                averageScore >= 80 -> FocusGreen
+                                averageScore >= 60 -> FocusYellow
+                                else -> FocusRed
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .background(indicatorColor, CircleShape)
+                            )
+                        }
+
+                        Divider(
+                            modifier = Modifier.padding(vertical = 16.dp),
+                            color = BgCardElevated
+                        )
+
+                        // 오늘의 평균 집중도 Row
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("오늘의 평균 집중도", color = TextSecondary, fontSize = 13.sp)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    if (todayRecords.isEmpty()) "기록 없음" else "$todayAverageScore 점",
+                                    color = TextPrimary,
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (todayRecords.isNotEmpty()) {
+                                val todayIndicatorColor = when {
+                                    todayAverageScore >= 80 -> FocusGreen
+                                    todayAverageScore >= 60 -> FocusYellow
+                                    else -> FocusRed
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(todayIndicatorColor, CircleShape)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            Text("상세 기록", color = TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp))
-
-            if (records.isEmpty()) {
-                Box(
+            // 2. 집중도 분석 아코디언 버튼 & 콘텐츠
+            item {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
+                        .background(BgCard, RoundedCornerShape(16.dp))
+                        .border(1.dp, BgCardElevated, RoundedCornerShape(16.dp))
                 ) {
-                    Text("아직 저장된 기록이 없습니다.", color = TextSecondary, fontSize = 16.sp)
+                    // 아코디언 헤더
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isAnalysisExpanded = !isAnalysisExpanded }
+                            .padding(20.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(AccentGreen, CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("집중도 분석", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Icon(
+                            imageVector = if (isAnalysisExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Expand",
+                            tint = TextSecondary
+                        )
+                    }
+
+                    // 분석 콘텐츠 (확장형 애니메이션)
+                    AnimatedVisibility(
+                        visible = isAnalysisExpanded,
+                        enter = expandVertically(),
+                        exit = shrinkVertically()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 24.dp)
+                        ) {
+                            // 필터 컨트롤 1: 전체 vs 과목별
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterTab(
+                                    label = "전체",
+                                    selected = mainFilter == "ALL",
+                                    onClick = { mainFilter = "ALL" }
+                                )
+                                FilterTab(
+                                    label = "과목별",
+                                    selected = mainFilter == "SUBJECT",
+                                    onClick = { mainFilter = "SUBJECT" }
+                                )
+                            }
+
+                            // 과목 선택 칩스 (과목별 필터링 때만 노출)
+                            if (mainFilter == "SUBJECT" && subjects.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    subjects.forEach { subject ->
+                                        SubjectChip(
+                                            name = subject,
+                                            selected = selectedSubject == subject,
+                                            onClick = { selectedSubject = subject }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+
+                            // 필터 컨트롤 2: 일 vs 주 vs 월
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PeriodTab(
+                                    label = "일",
+                                    selected = periodUnit == "DAILY",
+                                    onClick = { periodUnit = "DAILY" }
+                                )
+                                PeriodTab(
+                                    label = "주",
+                                    selected = periodUnit == "WEEKLY",
+                                    onClick = { periodUnit = "WEEKLY" }
+                                )
+                                PeriodTab(
+                                    label = "월",
+                                    selected = periodUnit == "MONTHLY",
+                                    onClick = { periodUnit = "MONTHLY" }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(24.dp))
+
+                            // 차트 영역
+                            ConcentrationChart(points = chartPoints)
+                        }
+                    }
+                }
+            }
+
+            // 3. 상세 기록 리스트
+            item {
+                Text(
+                    "상세 기록",
+                    color = TextSecondary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
+            }
+
+            if (records.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(200.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("아직 저장된 기록이 없습니다.", color = TextSecondary, fontSize = 15.sp)
+                    }
                 }
             } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 20.dp)
-                ) {
-                    items(records) { record ->
-                        RecordItem(record)
+                items(records) { record ->
+                    RecordItem(record)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .background(
+                color = if (selected) AccentGreen.copy(alpha = 0.15f) else Color.Transparent,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentGreen else BgCardElevated,
+                shape = RoundedCornerShape(8.dp)
+            )
+            .padding(vertical = 8.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentGreen else TextSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun SubjectChip(name: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .background(
+                color = if (selected) AccentBlue.copy(alpha = 0.15f) else BgCardElevated,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentBlue else Color.Transparent,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .padding(vertical = 6.dp, horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = name,
+            color = if (selected) AccentBlue else TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun PeriodTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .background(
+                color = if (selected) BgCardElevated else Color.Transparent,
+                shape = RoundedCornerShape(6.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentGreen.copy(alpha = 0.5f) else Color.Transparent,
+                shape = RoundedCornerShape(6.dp)
+            )
+            .padding(vertical = 6.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentGreen else TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun ConcentrationChart(points: List<ChartPoint>) {
+    val maxScore = 100f
+    
+    // 차트 애니메이션 효과를 위한 상태
+    var isStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(points) {
+        isStarted = false
+        kotlinx.coroutines.delay(100)
+        isStarted = true
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (isStarted) 1f else 0f,
+        animationSpec = tween(durationMillis = 800)
+    )
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = BgCardElevated),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+            ) {
+                val width = size.width
+                val height = size.height
+                val paddingLeft = 40f
+                val paddingBottom = 40f
+                val chartWidth = width - paddingLeft
+                val chartHeight = height - paddingBottom
+
+                // 격자 가로 가이드라인 그리기 (0점, 50점, 100점)
+                val linesY = listOf(0f, 0.5f, 1f)
+                linesY.forEach { ratio ->
+                    val y = chartHeight * (1f - ratio)
+                    // 점선 스타일 격자선 - 라이트 크림 오프화이트 배경에 맞는 부드러운 회색조
+                    drawLine(
+                        color = Color(0xFFE2DDD7),
+                        start = Offset(paddingLeft, y),
+                        end = Offset(width, y),
+                        strokeWidth = 1f
+                    )
+                    // Y축 텍스트 출력 - 에스프레소 차콜
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "${(ratio * maxScore).toInt()}",
+                        10f,
+                        y + 8f,
+                        android.graphics.Paint().apply {
+                            color = android.graphics.Color.parseColor("#7A7067")
+                            textSize = 24f
+                            textAlign = android.graphics.Paint.Align.LEFT
+                        }
+                    )
+                }
+
+                if (points.isNotEmpty()) {
+                    val stepX = chartWidth / (points.size - 1).coerceAtLeast(1)
+                    val linePath = Path()
+                    val areaPath = Path()
+
+                    val coordinates = points.mapIndexed { index, point ->
+                        val x = paddingLeft + (index * stepX)
+                        val y = chartHeight - ((point.value / maxScore) * chartHeight * animatedProgress)
+                        Offset(x, y)
+                    }
+
+                    // 첫 좌표 설정
+                    linePath.moveTo(coordinates.first().x, coordinates.first().y)
+                    areaPath.moveTo(coordinates.first().x, chartHeight)
+                    areaPath.lineTo(coordinates.first().x, coordinates.first().y)
+
+                    // 좌표들 곡선 연결
+                    for (i in 1 until coordinates.size) {
+                        val prev = coordinates[i - 1]
+                        val curr = coordinates[i]
+                        val cpX1 = prev.x + (curr.x - prev.x) / 2f
+                        val cpY1 = prev.y
+                        val cpX2 = prev.x + (curr.x - prev.x) / 2f
+                        val cpY2 = curr.y
+
+                        linePath.cubicTo(cpX1, cpY1, cpX2, cpY2, curr.x, curr.y)
+                        areaPath.cubicTo(cpX1, cpY1, cpX2, cpY2, curr.x, curr.y)
+                    }
+
+                    areaPath.lineTo(coordinates.last().x, chartHeight)
+                    areaPath.close()
+
+                    // 그라데이션 영역 채우기
+                    drawPath(
+                        path = areaPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                AccentGreen.copy(alpha = 0.2f * animatedProgress),
+                                Color.Transparent
+                            )
+                        )
+                    )
+
+                    // 곡선(라인) 그리기
+                    drawPath(
+                        path = linePath,
+                        color = AccentGreen,
+                        style = Stroke(width = 5f, cap = StrokeCap.Round)
+                    )
+
+                    // 데이터 포인트 동그라미 서클 그리기
+                    coordinates.forEachIndexed { index, offset ->
+                        val value = points[index].value
+                        if (value > 0f) {
+                            // 바깥 네온 서클
+                            drawCircle(
+                                color = AccentGreen.copy(alpha = 0.25f),
+                                radius = 12f,
+                                center = offset
+                            )
+                            // 안쪽 단단한 서클
+                            drawCircle(
+                                color = AccentGreen,
+                                radius = 6f,
+                                center = offset
+                            )
+                            
+                            // 값 텍스트 - 화사한 2안에 부합하는 에스프레소 차콜 브라운
+                            drawContext.canvas.nativeCanvas.drawText(
+                                "${value.toInt()}",
+                                offset.x,
+                                offset.y - 20f,
+                                android.graphics.Paint().apply {
+                                    color = android.graphics.Color.parseColor("#2C2520")
+                                    textSize = 24f
+                                    textAlign = android.graphics.Paint.Align.CENTER
+                                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                                }
+                            )
+                        }
+                    }
+
+                    // X축 라벨(날짜/단위) 그리기 - 겹침 원천 방지 로직 적용
+                    val labelInterval = (points.size / 5).coerceAtLeast(1)
+                    points.forEachIndexed { index, point ->
+                        if (index % labelInterval == 0 || index == points.size - 1) {
+                            val x = paddingLeft + (index * stepX)
+                            drawContext.canvas.nativeCanvas.drawText(
+                                point.label,
+                                x,
+                                height - 10f,
+                                android.graphics.Paint().apply {
+                                    color = android.graphics.Color.parseColor("#7A7067")
+                                    textSize = 24f
+                                    textAlign = android.graphics.Paint.Align.CENTER
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -129,7 +661,7 @@ fun RecordItem(record: ConcentrationRecord) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(dateStr, color = TextSecondary, fontSize = 12.sp)
             }
-            
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val scoreColor = when {
                     record.score >= 80 -> FocusGreen
@@ -141,7 +673,7 @@ fun RecordItem(record: ConcentrationRecord) {
                 Box(
                     modifier = Modifier
                         .size(12.dp)
-                        .background(scoreColor, RoundedCornerShape(6.dp))
+                        .background(scoreColor, CircleShape)
                 )
             }
         }

@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "com.homework.clock"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.homework.clock"
         minSdk = 26
-        targetSdk = 34
+        targetSdk = 35
         versionCode = 1
         versionName = "1.0"
 
@@ -72,17 +72,17 @@ dependencies {
     implementation("androidx.room:room-runtime:$room_version")
     implementation("androidx.room:room-ktx:$room_version")
     kapt("androidx.room:room-compiler:$room_version")
-
+ 
     // CameraX
-    val camerax_version = "1.3.1"
+    val camerax_version = "1.4.2"
     implementation("androidx.camera:camera-core:$camerax_version")
     implementation("androidx.camera:camera-camera2:$camerax_version")
     implementation("androidx.camera:camera-lifecycle:$camerax_version")
     implementation("androidx.camera:camera-view:$camerax_version")
-
-    // MediaPipe
-    implementation("com.google.mediapipe:tasks-vision:0.10.9")
-
+ 
+    // MediaPipe (16KB Page-Size 정렬이 공식 대응된 최신 버전으로 교체)
+    implementation("com.google.mediapipe:tasks-vision:0.10.26")
+ 
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.5")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")

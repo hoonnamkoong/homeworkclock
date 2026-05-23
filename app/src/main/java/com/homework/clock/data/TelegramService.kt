@@ -8,7 +8,7 @@ import retrofit2.Retrofit
 import retrofit2.converter.scalars.ScalarsConverterFactory
 import retrofit2.http.GET
 import retrofit2.http.Query
-import java.net.URLEncoder
+import retrofit2.http.Url
 
 /**
  * Google Apps Script를 경유하여 텔레그램 봇 API와 통신하는 서비스.
@@ -17,18 +17,16 @@ import java.net.URLEncoder
 class TelegramService(private val scriptUrl: String) {
 
     private val api: TelegramApi by lazy {
-        // scriptUrl은 대략 "https://script.google.com/macros/s/.../exec" 형태입니다.
-        // Retrofit은 base URL이 "/"로 끝나야 하므로, 쿼리 파라미터를 제외한 기본 URL을 추출합니다.
-        val baseUrl = if (scriptUrl.contains("?")) {
-            scriptUrl.substringBefore("?")
-        } else {
-            scriptUrl
-        }.let {
-            if (it.endsWith("/")) it else "$it/"
-        }
+        val okHttpClient = okhttp3.OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
 
         Retrofit.Builder()
-            .baseUrl(baseUrl)
+            .baseUrl("https://script.google.com/")
+            .client(okHttpClient)
             .addConverterFactory(ScalarsConverterFactory.create())
             .build()
             .create(TelegramApi::class.java)
@@ -39,7 +37,7 @@ class TelegramService(private val scriptUrl: String) {
      */
     suspend fun createPairing(studentId: String): String? = withContext(Dispatchers.IO) {
         try {
-            val response = api.createPairing(studentId = studentId)
+            val response = api.createPairing(url = scriptUrl, studentId = studentId)
             if (response.isSuccessful) {
                 val body = response.body() ?: return@withContext null
                 val json = JSONObject(body)
@@ -56,7 +54,7 @@ class TelegramService(private val scriptUrl: String) {
      */
     suspend fun checkPairing(code: String): PairingStatus = withContext(Dispatchers.IO) {
         try {
-            val response = api.checkPairing(code = code)
+            val response = api.checkPairing(url = scriptUrl, code = code)
             if (response.isSuccessful) {
                 val body = response.body() ?: return@withContext PairingStatus("error", "")
                 val json = JSONObject(body)
@@ -77,41 +75,60 @@ class TelegramService(private val scriptUrl: String) {
     }
 
     /**
-     * 연결된 모든 대상에게 메시지를 전송합니다.
+     * 특정 대상에게 메시지를 전송합니다.
      */
-    suspend fun sendMessage(studentId: String, message: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sendMessageToTarget(studentId: String, chatId: String, message: String): ApiResponse = withContext(Dispatchers.IO) {
         try {
-            val response = api.sendMessage(studentId = studentId, message = message)
+            val response = api.sendMessageToTarget(url = scriptUrl, studentId = studentId, chatId = chatId, message = message)
             if (response.isSuccessful) {
-                val body = response.body() ?: return@withContext false
+                val body = response.body() ?: return@withContext ApiResponse(false, "empty_body")
                 val json = JSONObject(body)
-                json.optBoolean("success")
-            } else false
+                ApiResponse(json.optBoolean("success"), if (json.has("error")) json.getString("error") else null)
+            } else ApiResponse(false, "http_error_${response.code()}")
         } catch (e: Exception) {
             e.printStackTrace()
-            false
+            ApiResponse(false, "network_error")
         }
     }
 
     /**
-     * 연결된 모든 대상에게 일일 집중도 리포트를 전송합니다.
+     * 특정 대상에게 일일 집중도 리포트를 전송합니다.
      */
-    suspend fun sendReport(studentId: String, subject: String, score: Int, totalMinutes: Int): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sendReportToTarget(studentId: String, chatId: String, subject: String, score: Int, totalMinutes: Int): ApiResponse = withContext(Dispatchers.IO) {
         try {
-            val response = api.sendReport(
+            val response = api.sendReportToTarget(
+                url = scriptUrl,
                 studentId = studentId,
+                chatId = chatId,
                 subject = subject,
                 score = score.toString(),
                 totalMinutes = totalMinutes.toString()
             )
             if (response.isSuccessful) {
-                val body = response.body() ?: return@withContext false
+                val body = response.body() ?: return@withContext ApiResponse(false, "empty_body")
                 val json = JSONObject(body)
-                json.optBoolean("success")
-            } else false
+                ApiResponse(json.optBoolean("success"), if (json.has("error")) json.getString("error") else null)
+            } else ApiResponse(false, "http_error_${response.code()}")
         } catch (e: Exception) {
             e.printStackTrace()
-            false
+            ApiResponse(false, "network_error")
+        }
+    }
+
+    /**
+     * 특정 대상과의 연결을 해제(삭제)합니다.
+     */
+    suspend fun removeConnection(studentId: String, chatId: String): ApiResponse = withContext(Dispatchers.IO) {
+        try {
+            val response = api.removeConnection(url = scriptUrl, studentId = studentId, chatId = chatId)
+            if (response.isSuccessful) {
+                val body = response.body() ?: return@withContext ApiResponse(false, "empty_body")
+                val json = JSONObject(body)
+                ApiResponse(json.optBoolean("success"), if (json.has("error")) json.getString("error") else null)
+            } else ApiResponse(false, "http_error_${response.code()}")
+        } catch (e: Exception) {
+            e.printStackTrace()
+            ApiResponse(false, "network_error")
         }
     }
 
@@ -120,7 +137,7 @@ class TelegramService(private val scriptUrl: String) {
      */
     suspend fun getConnections(studentId: String): List<String> = withContext(Dispatchers.IO) {
         try {
-            val response = api.getConnections(studentId = studentId)
+            val response = api.getConnections(url = scriptUrl, studentId = studentId)
             if (response.isSuccessful) {
                 val body = response.body() ?: return@withContext emptyList()
                 val json = JSONObject(body)
@@ -145,39 +162,55 @@ class TelegramService(private val scriptUrl: String) {
 }
 
 interface TelegramApi {
-    @GET(".")
+    @GET
     suspend fun createPairing(
+        @Url url: String,
         @Query("action") action: String = "createPairing",
         @Query("studentId") studentId: String
     ): Response<String>
 
-    @GET(".")
+    @GET
     suspend fun checkPairing(
+        @Url url: String,
         @Query("action") action: String = "checkPairing",
         @Query("code") code: String
     ): Response<String>
 
-    @GET(".")
-    suspend fun sendMessage(
+    @GET
+    suspend fun sendMessageToTarget(
+        @Url url: String,
         @Query("action") action: String = "sendMessage",
         @Query("studentId") studentId: String,
+        @Query("chatId") chatId: String,
         @Query("message") message: String
     ): Response<String>
 
-    @GET(".")
-    suspend fun sendReport(
+    @GET
+    suspend fun sendReportToTarget(
+        @Url url: String,
         @Query("action") action: String = "sendReport",
         @Query("studentId") studentId: String,
+        @Query("chatId") chatId: String,
         @Query("subject") subject: String,
         @Query("score") score: String,
         @Query("totalMinutes") totalMinutes: String
     ): Response<String>
 
-    @GET(".")
+    @GET
+    suspend fun removeConnection(
+        @Url url: String,
+        @Query("action") action: String = "removeConnection",
+        @Query("studentId") studentId: String,
+        @Query("chatId") chatId: String
+    ): Response<String>
+
+    @GET
     suspend fun getConnections(
+        @Url url: String,
         @Query("action") action: String = "getConnections",
         @Query("studentId") studentId: String
     ): Response<String>
 }
 
 data class PairingStatus(val status: String, val chatId: String)
+data class ApiResponse(val success: Boolean, val error: String? = null)

@@ -25,7 +25,6 @@ function getSheet() {
       try {
         ss = SpreadsheetApp.openById(sheetId);
       } catch (e) {
-        // If sheet was deleted, create new one
         ss = SpreadsheetApp.create('HomeworkClock_DB');
         props.setProperty('SHEET_ID', ss.getId());
       }
@@ -44,61 +43,94 @@ function getSheet() {
 }
 
 // ============================
-// 텔레그램 웹훅 수신 (부모가 /start 누를 때)
+// 텔레그램 메시지 수신 (getUpdates 폴링 방식)
+// GAS 웹훅(doPost)은 302 리다이렉트 문제로 텔레그램과 호환되지 않으므로
+// 시간 기반 트리거로 이 함수를 1분마다 호출합니다.
 // ============================
-function doPost(e) {
+function pollUpdates() {
+  const props = PropertiesService.getScriptProperties();
+  const lastUpdateId = parseInt(props.getProperty('LAST_UPDATE_ID') || '0');
+  
   try {
-    const update = JSON.parse(e.postData.contents);
-    const message = update.message;
-    if (!message || !message.text) return ContentService.createTextOutput('ok');
-
-    const chatId = message.chat.id;
-    const text = message.text.trim();
-
-    if (text.startsWith('/start')) {
-      const parts = text.split(' ');
-      const pairingCode = parts.length > 1 ? parts[1] : null;
-
-      if (pairingCode) {
-        const sheet = getSheet();
-        const data = sheet.getDataRange().getValues();
-        let matched = false;
-
-        for (let i = 1; i < data.length; i++) {
-          if (data[i][0] === pairingCode && data[i][4] === 'pending') {
-            sheet.getRange(i + 1, 2).setValue(String(chatId));
-            sheet.getRange(i + 1, 5).setValue('connected');
-            matched = true;
-            break;
-          }
-        }
-
-        if (matched) {
-          sendTelegram(chatId,
-            '✅ 연결이 완료되었습니다!\n\n' +
-            '이제부터 자녀의 숙제 활동 알림을\n' +
-            '이 채팅으로 받으실 수 있습니다.\n\n' +
-            '📚 숙제시계 알림봇'
-          );
-        } else {
-          sendTelegram(chatId,
-            '⚠️ 유효하지 않은 연결 코드입니다.\n' +
-            '자녀의 앱에서 새 연결 링크를 받아주세요.'
-          );
-        }
-      } else {
-        sendTelegram(chatId,
-          '👋 숙제시계 알림봇입니다.\n\n' +
-          '자녀의 앱에서 [부모님 연결] 버튼을 눌러\n' +
-          '전송된 링크를 통해 접속해주세요.'
-        );
-      }
+    const response = UrlFetchApp.fetch(`${TELEGRAM_API}/getUpdates?offset=${lastUpdateId + 1}&timeout=0`);
+    const data = JSON.parse(response.getContentText());
+    
+    if (!data.ok || !data.result || data.result.length === 0) return;
+    
+    let maxId = lastUpdateId;
+    for (const update of data.result) {
+      if (update.update_id > maxId) maxId = update.update_id;
+      
+      const message = update.message;
+      if (!message || !message.text) continue;
+      
+      const chatId = message.chat.id;
+      const text = message.text.trim();
+      
+      processMessage(chatId, text);
     }
+    
+    props.setProperty('LAST_UPDATE_ID', String(maxId));
   } catch (err) {
-    Logger.log('Error: ' + err.message);
+    Logger.log('pollUpdates Error: ' + err.message);
+  }
+}
+
+// ============================
+// 메시지 처리 로직
+// ============================
+function processMessage(chatId, text) {
+  let pairingCode = null;
+  if (text.startsWith('/start')) {
+    const parts = text.split(' ');
+    pairingCode = parts.length > 1 ? parts[1].toUpperCase() : null;
+  } else if (/^[a-zA-Z0-9]{6}$/.test(text)) {
+    pairingCode = text.toUpperCase();
   }
 
-  return ContentService.createTextOutput('ok');
+  if (pairingCode) {
+    const sheet = getSheet();
+    const data = sheet.getDataRange().getValues();
+    let matched = false;
+    let alreadyConnected = false;
+
+    for (let i = 1; i < data.length; i++) {
+      if (data[i][0] === pairingCode) {
+        if (data[i][4] === 'pending') {
+          sheet.getRange(i + 1, 2).setValue(String(chatId));
+          sheet.getRange(i + 1, 5).setValue('connected');
+          matched = true;
+          break;
+        } else if (data[i][4] === 'connected') {
+          alreadyConnected = true;
+          break;
+        }
+      }
+    }
+
+    if (matched) {
+      sendTelegram(chatId,
+        '✅ 연결이 완료되었습니다!\n\n' +
+        '이제부터 자녀의 숙제 활동 알림을\n' +
+        '이 채팅으로 받으실 수 있습니다.\n\n' +
+        '📚 숙제시계 알림봇'
+      );
+    } else if (alreadyConnected) {
+      // 중복 요청 무시
+    } else {
+      sendTelegram(chatId,
+        '⚠️ 유효하지 않은 연결 코드입니다.\n' +
+        '자녀의 앱에서 6자리 새 연결 코드를 생성해 주세요.'
+      );
+    }
+  } else {
+    sendTelegram(chatId,
+      '👋 안녕하세요! 숙제시계 알림봇입니다.\n\n' +
+      '자녀의 앱 화면에 표시된 6자리 연결 코드를\n' +
+      '이곳 채팅방에 그대로 직접 입력해 주세요!\n\n' +
+      '✍️ 입력 예시: 9YVGHK'
+    );
+  }
 }
 
 // ============================
@@ -134,53 +166,53 @@ function doGet(e) {
     const connections = [];
     for (let i = 1; i < data.length; i++) {
       if (data[i][2] === studentId && data[i][4] === 'connected') {
-        connections.push(data[i][1]); // return chatIds
+        connections.push(data[i][1]);
       }
     }
     return jsonResponse({ success: true, connections: connections });
   }
 
   if (action === 'sendMessage') {
-    const studentId = e.parameter.studentId;
+    const chatId = e.parameter.chatId;
     const message = e.parameter.message;
-    if (studentId && message) {
-      const sheet = getSheet();
-      const data = sheet.getDataRange().getValues();
-      let count = 0;
-      for (let i = 1; i < data.length; i++) {
-        if (data[i][2] === studentId && data[i][4] === 'connected') {
-          sendTelegram(data[i][1], message);
-          count++;
-        }
-      }
-      return jsonResponse({ success: true, sentCount: count });
+    if (chatId && message) {
+      sendTelegram(chatId, message);
+      return jsonResponse({ success: true });
     }
     return jsonResponse({ success: false, error: 'missing_params' });
   }
 
   if (action === 'sendReport') {
-    const studentId = e.parameter.studentId;
+    const chatId = e.parameter.chatId;
     const subject = e.parameter.subject || '';
     const score = e.parameter.score || '0';
     const totalMinutes = e.parameter.totalMinutes || '0';
-    if (studentId) {
+    if (chatId) {
       const report =
         `📊 오늘의 집중도 리포트\n\n` +
         `📚 과목: ${subject}\n` +
         `🎯 평균 집중도: ${score}점\n` +
         `⏱ 총 학습시간: ${totalMinutes}분\n\n` +
         `숙제시계 알림봇`;
-        
+      sendTelegram(chatId, report);
+      return jsonResponse({ success: true });
+    }
+    return jsonResponse({ success: false, error: 'missing_params' });
+  }
+
+  if (action === 'removeConnection') {
+    const studentId = e.parameter.studentId;
+    const chatId = e.parameter.chatId;
+    if (studentId && chatId) {
       const sheet = getSheet();
       const data = sheet.getDataRange().getValues();
-      let count = 0;
       for (let i = 1; i < data.length; i++) {
-        if (data[i][2] === studentId && data[i][4] === 'connected') {
-          sendTelegram(data[i][1], report);
-          count++;
+        if (data[i][2] === studentId && String(data[i][1]) === String(chatId)) {
+          sheet.deleteRow(i + 1);
+          break;
         }
       }
-      return jsonResponse({ success: true, sentCount: count });
+      return jsonResponse({ success: true });
     }
     return jsonResponse({ success: false, error: 'missing_params' });
   }
@@ -212,9 +244,27 @@ function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-// 웹훅 등록 (최초 1회 실행)
-function setWebhook() {
-  const webAppUrl = '여기에_배포된_웹앱_URL_입력';
-  const response = UrlFetchApp.fetch(`${TELEGRAM_API}/setWebhook?url=${webAppUrl}`);
+// ============================
+// 초기 설정 (최초 1회 실행)
+// ============================
+
+// 1. 웹훅 삭제 (getUpdates 폴링으로 전환하므로 웹훅 해제 필요)
+function deleteWebhook() {
+  const response = UrlFetchApp.fetch(`${TELEGRAM_API}/deleteWebhook`);
   Logger.log(response.getContentText());
+}
+
+// 2. 폴링 트리거 설치 (1분마다 pollUpdates 실행)
+function installTrigger() {
+  // 기존 트리거 모두 삭제
+  const triggers = ScriptApp.getProjectTriggers();
+  for (const trigger of triggers) {
+    ScriptApp.deleteTrigger(trigger);
+  }
+  // 1분마다 pollUpdates 실행
+  ScriptApp.newTrigger('pollUpdates')
+    .timeBased()
+    .everyMinutes(1)
+    .create();
+  Logger.log('pollUpdates 트리거가 설치되었습니다. 1분마다 실행됩니다.');
 }

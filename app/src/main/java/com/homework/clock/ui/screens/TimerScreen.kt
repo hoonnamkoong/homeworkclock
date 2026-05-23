@@ -6,6 +6,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -50,6 +51,8 @@ fun TimerScreen(
     val totalTimeLeft by viewModel.totalTimeLeft.collectAsState()
     val isSleepMode by viewModel.isSleepMode.collectAsState()
     val showCompletionDialog by viewModel.showCompletionDialog.collectAsState()
+    val concentrationState by viewModel.currentConcentrationState.collectAsState()
+    val isLoggingEnabled by viewModel.gazeLoggingEnabled.collectAsState()
 
     val totalSecondsAll = remember(tasks) { tasks.sumOf { it.totalSeconds } }
     
@@ -98,68 +101,395 @@ fun TimerScreen(
             }
     ) {
         Scaffold(containerColor = BgPrimary) { padding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                val concentrationState by viewModel.currentConcentrationState.collectAsState()
-                TimerTopBar(
-                    currentTask = currentTask,
-                    currentIndex = currentIndex,
-                    totalTasksCount = tasks.size,
-                    onBack = onBack,
-                    hasCameraPermission = hasCameraPermission,
-                    concentrationState = concentrationState,
-                    onConcentrationResult = { result ->
-                        viewModel.handleConcentrationResult(result)
-                    }
-                )
+            val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+            val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
-                Spacer(modifier = Modifier.weight(1f))
-
-                AnimatedVisibility(
-                    visible = tasks.isNotEmpty(),
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
+            if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        // 시작/종료 버튼
-                        Box(modifier = Modifier.height(80.dp), contentAlignment = Alignment.Center) {
-                            if (!isRunning && !showCompletionDialog && currentIndex < tasks.size) {
-                                Button(
-                                    onClick = { viewModel.startTimer() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.height(48.dp)
-                                ) {
-                                    Text("과제 시작하기", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    // 좌측 컨트롤 패널 (과제 정보, 카메라 프리뷰, 제어 버튼)
+                    Column(
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        // 1. 가로형 컴팩트 TopBar 카드
+                        val borderColor = when (concentrationState) {
+                            "FOCUSED" -> FocusGreen
+                            "THINKING" -> FocusYellow
+                            "SPACING_OUT" -> FocusYellow
+                            "DISTRACTED" -> FocusRed
+                            "DROWSY" -> FocusRed
+                            "ABSENT" -> FocusGray
+                            else -> FocusGray
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(BgCard)
+                                .border(1.dp, BgCardElevated, RoundedCornerShape(16.dp))
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(onClick = onBack) {
+                                    Icon(Icons.Default.ArrowBack, contentDescription = null, tint = TextPrimary)
                                 }
-                            } else if (isRunning && !showCompletionDialog) {
-                                Button(
-                                    onClick = { viewModel.finishEarly() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = FocusRed, contentColor = TextPrimary),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.height(48.dp)
-                                ) {
-                                    Text("먼저 끝내기", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val task = currentTask
+                                    val title = if (task != null) "${task.subject} (${task.category})" else "모든 과제 완료"
+                                    Text(text = title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    if (task != null) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "${currentIndex + 1} / ${tasks.size} 과목",
+                                                color = TextSecondary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(TextSecondary.copy(alpha = 0.4f))
+                                            )
+                                            Text(
+                                                text = "상태: $concentrationState",
+                                                color = borderColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                                
+                                Spacer(modifier = Modifier.width(8.dp))
+                                
+                                if (hasCameraPermission) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(borderColor.copy(alpha = 0.15f))
+                                            .border(2.dp, borderColor, CircleShape)
+                                            .padding(2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CameraPreview(
+                                            config = viewModel.analysisConfig, 
+                                            isLoggingEnabled = isLoggingEnabled, 
+                                            onConcentrationResult = { result ->
+                                                viewModel.handleConcentrationResult(result)
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Gray),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("카메라", color = Color.White, fontSize = 10.sp)
+                                    }
                                 }
                             }
                         }
 
-                        HomeworkClockCanvas(
-                            tasks = tasks,
-                            currentIndex = currentIndex,
-                            currentTaskTimeLeft = currentTaskTimeLeft,
-                            totalTimeLeft = totalTimeLeft,
-                            totalSecondsAll = totalSecondsAll
-                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // 2. 가로 최적화 프리미엄 버튼 패널
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(64.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!isRunning && !showCompletionDialog && currentIndex < tasks.size) {
+                                Button(
+                                    onClick = { viewModel.startTimer() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentPeach, contentColor = Color.White),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("▶", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                        Text("집중 시작하기", fontWeight = FontWeight.Bold, fontSize = 14.sp, letterSpacing = 0.5.sp)
+                                    }
+                                }
+                            } else if (isRunning && !showCompletionDialog) {
+                                Button(
+                                    onClick = { viewModel.finishEarly() },
+                                    colors = ButtonDefaults.buttonColors(containerColor = BgCardElevated, contentColor = TextPrimary),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, TextSecondary.copy(alpha = 0.15f))
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("⏹", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = FocusRed)
+                                        Text("과제 완료 및 종료", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = TextPrimary)
+                                    }
+                                }
+                            } else if (currentIndex >= tasks.size) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(50.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            viewModel.resetTimerState(keepTasks = false)
+                                            viewModel.selectedTab.value = 0
+                                            onBack()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentPeach, contentColor = Color.White),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
+                                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                                    ) {
+                                        Text("확인", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    }
+                                    
+                                    Button(
+                                        onClick = {
+                                            viewModel.resetTimerState(keepTasks = false)
+                                            viewModel.selectedTab.value = 1
+                                            onBack()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1.2f)
+                                            .fillMaxHeight(),
+                                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                                    ) {
+                                        Text("집중도 분석", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 우측 타이머 다이얼 패널
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = tasks.isNotEmpty(),
+                            enter = fadeIn() + expandIn(),
+                            exit = fadeOut() + shrinkOut()
+                        ) {
+                            CozyTimerDial(
+                                tasks = tasks,
+                                currentIndex = currentIndex,
+                                currentTaskTimeLeft = currentTaskTimeLeft,
+                                totalTimeLeft = totalTimeLeft,
+                                totalSecondsAll = totalSecondsAll,
+                                dialSize = 220.dp // 가로모드 최적화 크기
+                            )
+                        }
                     }
                 }
-                
-                Spacer(modifier = Modifier.weight(1f))
+            } else {
+                // 기존 세로 모드 UI 보존
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    TimerTopBar(
+                        currentTask = currentTask,
+                        currentIndex = currentIndex,
+                        totalTasksCount = tasks.size,
+                        onBack = onBack,
+                        hasCameraPermission = hasCameraPermission,
+                        concentrationState = concentrationState,
+                        analysisConfig = viewModel.analysisConfig,
+                        isLoggingEnabled = isLoggingEnabled,
+                        onConcentrationResult = { result ->
+                            viewModel.handleConcentrationResult(result)
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.weight(1f))
+
+                    AnimatedVisibility(
+                        visible = tasks.isNotEmpty(),
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically()
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(28.dp)
+                        ) {
+                            CozyTimerDial(
+                                tasks = tasks,
+                                currentIndex = currentIndex,
+                                currentTaskTimeLeft = currentTaskTimeLeft,
+                                totalTimeLeft = totalTimeLeft,
+                                totalSecondsAll = totalSecondsAll,
+                                dialSize = 320.dp // 세로모드 기본 크기
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(80.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!isRunning && !showCompletionDialog && currentIndex < tasks.size) {
+                                    Button(
+                                        onClick = { viewModel.startTimer() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = AccentPeach, contentColor = Color.White),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.85f)
+                                            .height(56.dp),
+                                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("▶", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                            Text("집중 시작하기", fontWeight = FontWeight.Bold, fontSize = 16.sp, letterSpacing = 0.5.sp)
+                                        }
+                                    }
+                                } else if (isRunning && !showCompletionDialog) {
+                                    Button(
+                                        onClick = { viewModel.finishEarly() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BgCardElevated, contentColor = TextPrimary),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.85f)
+                                            .height(56.dp),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, TextSecondary.copy(alpha = 0.15f))
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("⏹", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = FocusRed)
+                                            Text("과제 완료 및 종료", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = TextPrimary)
+                                        }
+                                    }
+                                } else if (currentIndex >= tasks.size) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.85f)
+                                            .height(56.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                viewModel.resetTimerState(keepTasks = false)
+                                                viewModel.selectedTab.value = 0
+                                                onBack()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentPeach, contentColor = Color.White),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(),
+                                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                                        ) {
+                                            Text("확인", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        }
+                                        
+                                        Button(
+                                            onClick = {
+                                                viewModel.resetTimerState(keepTasks = false)
+                                                viewModel.selectedTab.value = 1
+                                                onBack()
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary),
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .weight(1.2f)
+                                                .fillMaxHeight(),
+                                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                                        ) {
+                                            Text("집중도 분석", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    
+                    Spacer(modifier = Modifier.weight(1.2f))
+                }
+            }
+        }
+
+        // 딴짓 경고 오버레이
+        val isDistracted = concentrationState == "SPACING_OUT" || concentrationState == "DISTRACTED"
+        
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isRunning && isDistracted,
+            enter = fadeIn(animationSpec = tween(300)),
+            exit = fadeOut(animationSpec = tween(500)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Red.copy(alpha = 0.15f))
+                    .border(6.dp, Color.Red.copy(alpha = 0.6f)),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 80.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Color.Red.copy(alpha = 0.85f))
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "딴짓은 그만! 다시 집중해주세요 😡",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        letterSpacing = 0.5.sp
+                    )
+                }
             }
         }
 
@@ -168,7 +498,7 @@ fun TimerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black)
+                    .background(Color.Black.copy(alpha = 0.95f))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -177,9 +507,10 @@ fun TimerScreen(
             ) {
                 Text(
                     "화면을 터치하면 깨어납니다",
-                    color = TextSecondary.copy(alpha = 0.5f),
-                    modifier = Modifier.padding(bottom = 40.dp),
-                    fontSize = 14.sp
+                    color = Color.White.copy(alpha = 0.4f),
+                    modifier = Modifier.padding(bottom = 50.dp),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
@@ -202,14 +533,16 @@ fun TimerScreen(
 
 @Composable
 fun CameraPreview(
+    config: com.homework.clock.concentration.config.AnalysisConfig = com.homework.clock.concentration.config.AnalysisConfig.DEFAULT,
+    isLoggingEnabled: Boolean = false,
     onConcentrationResult: (com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult?) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val cameraProviderFuture = remember { androidx.camera.lifecycle.ProcessCameraProvider.getInstance(context) }
     
-    val analyzer = remember { 
-        com.homework.clock.ml.ConcentrationAnalyzer(context) { result ->
+    val analyzer = remember(config, isLoggingEnabled) { 
+        com.homework.clock.ml.ConcentrationAnalyzer(context, config, isLoggingEnabled) { result ->
             onConcentrationResult(result)
         }
     }
@@ -231,6 +564,7 @@ fun CameraPreview(
                 }
 
                 val imageAnalysis = androidx.camera.core.ImageAnalysis.Builder()
+                    .setTargetResolution(config.targetResolution)
                     .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
                     .also {
@@ -268,6 +602,8 @@ fun TimerTopBar(
     onBack: () -> Unit,
     hasCameraPermission: Boolean = true,
     concentrationState: String = "CALIBRATING",
+    analysisConfig: com.homework.clock.concentration.config.AnalysisConfig = com.homework.clock.concentration.config.AnalysisConfig.DEFAULT,
+    isLoggingEnabled: Boolean = false,
     onConcentrationResult: (com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult?) -> Unit = {}
 ) {
     val borderColor = when (concentrationState) {
@@ -275,66 +611,99 @@ fun TimerTopBar(
         "THINKING" -> FocusYellow
         "SPACING_OUT" -> FocusYellow
         "DISTRACTED" -> FocusRed
+        "DROWSY" -> FocusRed
         "ABSENT" -> FocusGray
         else -> FocusGray
     }
 
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = TextPrimary) }
-        Spacer(Modifier.width(8.dp))
-        Column {
-            val title = if (currentTask != null) "${currentTask.subject} (${currentTask.category})" else "모든 과제 완료"
-            Text(text = title, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            if (currentTask != null) {
-                Text(
-                    text = "${currentIndex + 1} / $totalTasksCount 번째 과제 진행 중",
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
-                Text(
-                    text = "상태: $concentrationState",
-                    color = borderColor,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(BgCard)
+            .border(1.dp, BgCardElevated, RoundedCornerShape(16.dp))
+            .padding(12.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = TextPrimary) }
+            Spacer(Modifier.width(8.dp))
+            Column {
+                val title = if (currentTask != null) "${currentTask.subject} (${currentTask.category})" else "모든 과제 완료"
+                Text(text = title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (currentTask != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 2.dp)
+                    ) {
+                        Text(
+                            text = "${currentIndex + 1} / $totalTasksCount 번째 과목",
+                            color = TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(TextSecondary.copy(alpha = 0.4f))
+                        )
+                        Text(
+                            text = "상태: $concentrationState",
+                            color = borderColor,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
-        }
-        
-        Spacer(modifier = Modifier.weight(1f))
-        
-        if (hasCameraPermission) {
-            Box(
-                modifier = Modifier
-                    .size(54.dp)
-                    .clip(CircleShape)
-                    .background(borderColor)
-                    .padding(2.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CameraPreview(onConcentrationResult = onConcentrationResult)
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(50.dp)
-                    .clip(CircleShape)
-                    .background(Color.Gray),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("카메라", color = Color.White, fontSize = 12.sp)
+            
+            Spacer(modifier = Modifier.weight(1f))
+            
+            if (hasCameraPermission) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(borderColor.copy(alpha = 0.15f))
+                        .border(2.dp, borderColor, CircleShape)
+                        .padding(2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CameraPreview(
+                        config = analysisConfig, 
+                        isLoggingEnabled = isLoggingEnabled, 
+                        onConcentrationResult = onConcentrationResult
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(Color.Gray),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("카메라", color = Color.White, fontSize = 12.sp)
+                }
             }
         }
     }
 }
 
 @Composable
-fun HomeworkClockCanvas(
+fun CozyTimerDial(
     tasks: List<HomeworkTask>,
     currentIndex: Int,
     currentTaskTimeLeft: Long,
     totalTimeLeft: Long,
-    totalSecondsAll: Long
+    totalSecondsAll: Long,
+    dialSize: androidx.compose.ui.unit.Dp = 320.dp
 ) {
+    val currentTask = tasks.getOrNull(currentIndex)
+    val subject = currentTask?.subject ?: "대기 중"
+    val category = currentTask?.category ?: "기타"
+    
     val subjectColors = remember {
         mapOf(
             "수학" to SubjectMath,
@@ -364,67 +733,200 @@ fun HomeworkClockCanvas(
         label = "color"
     )
 
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val textPaint = remember(density) {
-        android.graphics.Paint().apply {
-            textSize = with(density) { 36.sp.toPx() }
-            textAlign = android.graphics.Paint.Align.CENTER
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-        }
-    }
+    val isSmallScale = dialSize < 300.dp
+    val timeTextSize = if (isSmallScale) 30.sp else 42.sp
+    val subjectTextSize = if (isSmallScale) 13.sp else 15.sp
+    val categoryTextSize = if (isSmallScale) 10.sp else 12.sp
+    val detailTextSize = if (isSmallScale) 10.sp else 11.sp
+    val totalProgressTextSize = if (isSmallScale) 9.sp else 10.sp
+    
+    val strokeWidthDp = if (isSmallScale) 15.dp else 22.dp
+    val outerPadding = if (isSmallScale) 8.dp else 12.dp
+    val borderStrokeWidth = if (isSmallScale) 1.dp else 1.5.dp
+    val dotRadius = if (isSmallScale) 3.5.dp else 5.dp
+    val indicatorOuterRadius = if (isSmallScale) 6.dp else 8.dp
+    val indicatorInnerRadius = if (isSmallScale) 3.5.dp else 5.dp
+    val contentPadding = if (isSmallScale) 12.dp else 24.dp
+    val spacerSubjectTime = if (isSmallScale) 4.dp else 12.dp
 
-    Box(contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.size(320.dp)) {
+    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(dialSize)) {
+        // 1. 도넛 궤도 세그먼트 드로잉 (Canvas)
+        Canvas(modifier = Modifier.fillMaxSize().padding(outerPadding)) {
             val center = Offset(size.width / 2, size.height / 2)
-            val radius = size.width / 2
+            val strokeWidth = strokeWidthDp.toPx()
+            val radius = (size.width - strokeWidth) / 2
             var startAngle = -90f
             
+            // 미세 크림 테두리 링
+            drawCircle(
+                color = BgCardElevated,
+                radius = radius + strokeWidth / 2,
+                center = center,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = borderStrokeWidth.toPx())
+            )
+
             tasks.forEachIndexed { index, task ->
                 val sweepAngle = (task.totalSeconds.toFloat() / totalSecondsAll) * 360f
                 val color = subjectColors.getValue(task.subject)
-                val displayColor = if (index < currentIndex) color.copy(alpha = 0.2f) else color
+                val displayColor = if (index < currentIndex) color.copy(alpha = 0.15f) else color
                 
-                drawArc(color = displayColor, startAngle = startAngle, sweepAngle = sweepAngle, useCenter = true)
+                // 도넛 세그먼트 아크
+                drawArc(
+                    color = displayColor, 
+                    startAngle = startAngle, 
+                    sweepAngle = sweepAngle, 
+                    useCenter = false,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth, cap = StrokeCap.Round)
+                )
                 
-                // 과목명 텍스트
-                val textAngle = startAngle + sweepAngle / 2
-                val textRad = Math.toRadians(textAngle.toDouble())
-                val textRadius = radius * 0.6f
-                val x = center.x + textRadius * cos(textRad).toFloat()
-                val y = center.y + textRadius * sin(textRad).toFloat()
-                textPaint.color = android.graphics.Color.WHITE
-                textPaint.alpha = if (index < currentIndex) 100 else 255
-                drawContext.canvas.nativeCanvas.drawText(task.subject, x, y, textPaint)
-                
-                // 알림 점
+                // 알림 웜 피치 네온 도트
                 task.alertSecondsList.forEach { alertSec ->
                     val alertProgressWithinTask = (task.totalSeconds - alertSec).toFloat() / task.totalSeconds
                     val alertAngle = startAngle + (sweepAngle * alertProgressWithinTask)
                     val rad = Math.toRadians(alertAngle.toDouble())
-                    val dotX = center.x + (radius - 12.dp.toPx()) * cos(rad).toFloat()
-                    val dotY = center.y + (radius - 12.dp.toPx()) * sin(rad).toFloat()
-                    val dotColor = if (index < currentIndex || (index == currentIndex && alertSec > currentTaskTimeLeft)) FocusYellow else FocusYellow.copy(alpha = 0.3f)
-                    drawCircle(color = dotColor, radius = 5.dp.toPx(), center = Offset(dotX, dotY))
+                    val dotX = center.x + radius * cos(rad).toFloat()
+                    val dotY = center.y + radius * sin(rad).toFloat()
+                    
+                    val dotColor = if (index < currentIndex || (index == currentIndex && alertSec > currentTaskTimeLeft)) {
+                        AccentPeach
+                    } else {
+                        AccentPeach.copy(alpha = 0.3f)
+                    }
+                    drawCircle(color = dotColor, radius = dotRadius.toPx(), center = Offset(dotX, dotY))
                 }
                 startAngle += sweepAngle
             }
             
-            // 시계 바늘
+            // 세련된 진행 궤도 인디케이터 도트 (시계 바늘을 감각적인 포인트 볼로 변형)
             val handAngle = -90f + (360f * overallProgress)
             val handRad = Math.toRadians(handAngle.toDouble())
-            val handEnd = Offset(center.x + (radius - 10.dp.toPx()) * cos(handRad).toFloat(), center.y + (radius - 10.dp.toPx()) * sin(handRad).toFloat())
-            drawLine(color = TextPrimary, start = center, end = handEnd, strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
-            drawCircle(color = TextPrimary, radius = 8.dp.toPx(), center = center)
+            val indicatorX = center.x + radius * cos(handRad).toFloat()
+            val indicatorY = center.y + radius * sin(handRad).toFloat()
+            drawCircle(
+                color = TextPrimary, 
+                radius = indicatorOuterRadius.toPx(), 
+                center = Offset(indicatorX, indicatorY),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx())
+            )
+            drawCircle(
+                color = BgCard,
+                radius = indicatorInnerRadius.toPx(),
+                center = Offset(indicatorX, indicatorY)
+            )
         }
         
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.offset(y = 100.dp)) {
-            Text(
-                text = formatTime(currentTaskTimeLeft),
-                color = timeTextColor,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.graphicsLayer { alpha = if (isLowTime) pulseAlpha else 1f }
-            )
+        // 2. 글래스모피즘 코어 카드 (가운데 원형 플레이트)
+        val coreSize = dialSize - (if (isSmallScale) 60.dp else 80.dp)
+        Box(
+            modifier = Modifier
+                .size(coreSize)
+                .clip(CircleShape)
+                .background(BgCard.copy(alpha = 0.85f)) // 반투명 85%
+                .border(borderStrokeWidth, BgCardElevated, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            // 현재 과목의 실시간 경과율 아크 드로잉 (사용자가 직관적으로 '흘러간 시간'을 확인할 수 있는 핵심 보조 링!)
+            val currentTaskTotal = currentTask?.totalSeconds ?: 0L
+            val currentTaskElapsed = if (currentTaskTotal > 0) currentTaskTotal - currentTaskTimeLeft else 0L
+            val currentTaskProgress = if (currentTaskTotal > 0) currentTaskElapsed.toFloat() / currentTaskTotal else 0f
+            
+            if (currentTask != null && currentTaskTotal > 0) {
+                Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+                    val strokeW = (if (isSmallScale) 3.dp else 4.dp).toPx()
+                    val radiusInner = (size.width - strokeW) / 2
+                    val centerInner = Offset(size.width / 2, size.height / 2)
+                    
+                    // 1) 잔잔하게 뒤에 깔려 있는 기본 크림색 트랙
+                    drawCircle(
+                        color = TextSecondary.copy(alpha = 0.05f),
+                        radius = radiusInner,
+                        center = centerInner,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW)
+                    )
+                    
+                    // 2) 실시간으로 차오르는 현재 과목 진행 아크
+                    drawArc(
+                        color = subjectColors.getValue(subject),
+                        startAngle = -90f,
+                        sweepAngle = currentTaskProgress * 360f,
+                        useCenter = false,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(contentPadding)
+            ) {
+                // 현재 과목 배지 (오목하게 안착한 파스텔 배경 배지)
+                if (currentTask != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(subjectColors.getValue(subject).copy(alpha = 0.1f))
+                            .padding(horizontal = (if (isSmallScale) 10.dp else 14.dp), vertical = (if (isSmallScale) 4.dp else 6.dp))
+                    ) {
+                        Text(
+                            text = subject,
+                            color = subjectColors.getValue(subject),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = subjectTextSize,
+                            letterSpacing = 0.5.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = category,
+                        color = TextSecondary,
+                        fontSize = categoryTextSize,
+                        fontWeight = FontWeight.Medium
+                    )
+                } else {
+                    Text(
+                        text = "학습 완료",
+                        color = AccentGreen,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = subjectTextSize
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(spacerSubjectTime))
+
+                // 절대 겹치지 않는 타이머 숫자 텍스트!
+                Text(
+                    text = formatTime(currentTaskTimeLeft),
+                    color = timeTextColor,
+                    fontSize = timeTextSize,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.graphicsLayer { alpha = if (isLowTime) pulseAlpha else 1f }
+                )
+
+                Spacer(modifier = Modifier.height(if (isSmallScale) 3.dp else 6.dp))
+
+                // 현재 과목의 구체적인 경과 시간 및 백분율 정보
+                if (currentTask != null && currentTaskTotal > 0) {
+                    val currentPercent = (currentTaskProgress * 100).toInt()
+                    Text(
+                        text = "진행률: $currentPercent% (${formatTime(currentTaskElapsed)} / ${formatTime(currentTaskTotal)})",
+                        color = subjectColors.getValue(subject),
+                        fontSize = detailTextSize,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+
+                // 전체 과목 진행 퍼센테이지
+                val percent = (overallProgress * 100).toInt()
+                Text(
+                    text = "전체 진행률: $percent%",
+                    color = TextSecondary.copy(alpha = 0.7f),
+                    fontSize = totalProgressTextSize,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
     }
 }
@@ -450,8 +952,7 @@ fun CompletionDialog(
         text = { 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("과제가 완료되었나요?", color = TextSecondary, fontSize = 16.sp)
-                val scoreText = if (concentrationScore != null) concentrationScore.toString() + "점" else "--점 (측정 중)"
-                Text("집중도: $scoreText", color = AccentGreen, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                // 사용자의 요청에 따라 타이머 화면에는 집중도 점수를 보여주지 않음 (심플하게 유지)
             }
         },
         confirmButton = {
