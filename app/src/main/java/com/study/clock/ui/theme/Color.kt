@@ -16,6 +16,7 @@ val BgCard = Color(0xFFFFFFFF)            // 하얀 솜구름 카드
 val BgCardElevated = Color(0xFFF2EAFF)    // 입체감 있는 부드러운 라벤더
 val TextPrimary = Color(0xFF4A405A)       // 눈이 편안한 코지 퍼플그레이
 val TextSecondary = Color(0xFF8D82A0)     // 부드러운 보조 텍스트
+val TextTertiary = Color(0xFFA89BAC)      // 밝은 회색, 캡션
 
 // 테마 핵심 포인트 컬러
 val AccentPeach = Color(0xFFFFC6D3)       // 솜사탕 핑크 (타이머 포인트)

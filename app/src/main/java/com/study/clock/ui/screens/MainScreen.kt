@@ -192,32 +192,41 @@ fun TimerTab(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { if (isEditing) viewModel.cancelEdit() else viewModel.resetSelection() },
-                        modifier = Modifier.weight(1f).height(56.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                        border = ButtonDefaults.outlinedButtonBorder.copy(brush = androidx.compose.ui.graphics.SolidColor(TextSecondary))
-                    ) { Text("돌아가기", fontSize = 14.sp) }
-                    
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+                        border = ButtonDefaults.outlinedButtonBorder.copy(brush = androidx.compose.ui.graphics.SolidColor(TextSecondary)),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("돌아가기", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+
                     if (isEditing) {
                         Button(
                             onClick = { viewModel.deleteEditedTask() },
-                            modifier = Modifier.weight(1f).height(56.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = FocusRed)
-                        ) { Text("삭제", fontSize = 14.sp) }
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FocusRed, contentColor = TextPrimary),
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text("삭제", fontSize = 14.sp, fontWeight = FontWeight.Medium) }
                     }
-                    
+
                     Button(
                         onClick = { viewModel.confirmCurrentTask() },
-                        modifier = Modifier.weight(1f).height(56.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = TextPrimary),
+                        shape = RoundedCornerShape(12.dp)
                     ) { Text("확인", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                 }
             }
         } else if (confirmedTasks.isNotEmpty()) {
             Box(modifier = Modifier.align(Alignment.BottomCenter).padding(20.dp)) {
-                HcButton(
-                    text = "시작하기",
-                    onClick = { onStartTimer(confirmedTasks) }
-                )
+                Button(
+                    onClick = { onStartTimer(confirmedTasks) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = TextPrimary),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("시작하기", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -383,7 +392,7 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Spacer(modifier = Modifier.height(8.dp))
                             HcToggleRow(
-                                label = "🛠️ [개발용] 로 데이터 & 영상 보존",
+                                label = "[개발용] 로 데이터 & 영상 보존",
                                 checked = gazeLoggingEnabled,
                                 onCheckedChange = { viewModel.toggleGazeLogging(it) }
                             )
@@ -404,11 +413,15 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                                     modifier = Modifier.fillMaxWidth().height(48.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = AccentGreen,
-                                        contentColor = Color.White
+                                        contentColor = TextPrimary
                                     ),
-                                    shape = RoundedCornerShape(32.dp)
+                                    shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text("📤 로그 파일 내보내기 (${savedFileCount.value}개)", fontSize = 14.sp)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("로그 파일 내보내기 (${savedFileCount.value}개)", fontSize = 14.sp)
+                                    }
                                 }
                             }
                         }
@@ -493,8 +506,8 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(BgCard, RoundedCornerShape(32.dp))
-                    .border(1.dp, BgCardElevated, RoundedCornerShape(32.dp))
+                    .background(BgCard, RoundedCornerShape(24.dp))
+                    .border(1.dp, BgCardElevated, RoundedCornerShape(24.dp))
             ) {
                 // 아코디언 헤더
                 Row(
@@ -719,17 +732,24 @@ fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLi
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(AccentBlue.copy(alpha = 0.1f), RoundedCornerShape(32.dp))
-                .border(1.dp, AccentBlue.copy(alpha = 0.3f), RoundedCornerShape(32.dp))
+                .background(AccentBlue.copy(alpha = 0.1f), RoundedCornerShape(12.dp))
+                .border(1.dp, AccentBlue.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                 .padding(12.dp)
         ) {
-            Text(
-                text = "👥 \"$pendingTargetName\" 님과 연결 대기 중",
-                color = AccentBlue,
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                modifier = Modifier.align(Alignment.Center)
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.People, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "\"$pendingTargetName\" 님과 연결 대기 중",
+                    color = AccentBlue,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+            }
         }
 
         Text("아래 링크를 알림을 받을 사람에게 전송해 주세요.", color = TextPrimary)
@@ -739,20 +759,30 @@ fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLi
         
         Text("페어링 코드: $pairingCode", color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 18.sp)
         
-        // 1분 안내 메시지 박스 수정
+        // 안내 메시지 박스
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(BgCardElevated, RoundedCornerShape(32.dp))
-                .border(1.dp, TextSecondary.copy(alpha = 0.2f), RoundedCornerShape(32.dp))
+                .background(BgCardElevated, RoundedCornerShape(12.dp))
+                .border(1.dp, TextSecondary.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
                 .padding(12.dp)
         ) {
-            Text(
-                text = "💡 안내: 코드(링크) 전송 후에는 알림을 받는 사람이 수락(시작)하면 1분 이내에 연결이 완료됩니다. 현재 수락 대기 중입니다...",
-                color = TextSecondary,
-                fontSize = 12.sp,
-                lineHeight = 16.sp
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    Icons.Default.Info,
+                    contentDescription = null,
+                    tint = TextSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .align(Alignment.Top)
+                )
+                Text(
+                    text = "코드(링크) 전송 후에는 알림을 받는 사람이 수락(시작)하면 1분 이내에 연결이 완료됩니다. 현재 수락 대기 중입니다...",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -760,9 +790,14 @@ fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLi
         Button(
             onClick = onSendLink,
             modifier = Modifier.fillMaxWidth().height(48.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = TextPrimary),
+            shape = RoundedCornerShape(12.dp)
         ) {
-            Text("📲 링크 보내기")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("링크 보내기")
+            }
         }
     }
 }
@@ -838,13 +873,17 @@ fun DefaultInstructions(onStartPairing: (String) -> Unit) {
             modifier = Modifier.fillMaxWidth().height(48.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = AccentGreen,
-                contentColor = BgPrimary,
+                contentColor = TextPrimary,
                 disabledContainerColor = BgCardElevated,
                 disabledContentColor = TextSecondary
             ),
-            shape = RoundedCornerShape(32.dp)
+            shape = RoundedCornerShape(12.dp)
         ) {
-            Text("🔗 연결 링크 생성", fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("연결 링크 생성", fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -939,12 +978,12 @@ private fun FilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .background(
                 color = if (selected) AccentGreen.copy(alpha = 0.15f) else Color.Transparent,
-                shape = RoundedCornerShape(32.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             .border(
-                width = 1.dp,
+                width = if (selected) 2.dp else 1.dp,
                 color = if (selected) AccentGreen else BgCardElevated,
-                shape = RoundedCornerShape(32.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             .padding(vertical = 8.dp, horizontal = 16.dp),
         contentAlignment = Alignment.Center
@@ -965,12 +1004,12 @@ private fun SubjectChip(name: String, selected: Boolean, onClick: () -> Unit) {
             .clickable(onClick = onClick)
             .background(
                 color = if (selected) AccentBlue.copy(alpha = 0.15f) else BgCardElevated,
-                shape = RoundedCornerShape(32.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             .border(
-                width = 1.dp,
+                width = if (selected) 2.dp else 1.dp,
                 color = if (selected) AccentBlue else Color.Transparent,
-                shape = RoundedCornerShape(32.dp)
+                shape = RoundedCornerShape(12.dp)
             )
             .padding(vertical = 6.dp, horizontal = 14.dp),
         contentAlignment = Alignment.Center
@@ -979,7 +1018,7 @@ private fun SubjectChip(name: String, selected: Boolean, onClick: () -> Unit) {
             text = name,
             color = if (selected) AccentBlue else TextPrimary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -990,13 +1029,13 @@ private fun PeriodTab(label: String, selected: Boolean, onClick: () -> Unit) {
         modifier = Modifier
             .clickable(onClick = onClick)
             .background(
-                color = if (selected) BgCardElevated else Color.Transparent,
-                shape = RoundedCornerShape(16.dp)
+                color = if (selected) AccentGreen.copy(alpha = 0.15f) else Color.Transparent,
+                shape = RoundedCornerShape(12.dp)
             )
             .border(
-                width = 1.dp,
-                color = if (selected) AccentGreen.copy(alpha = 0.5f) else Color.Transparent,
-                shape = RoundedCornerShape(16.dp)
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) AccentGreen else BgCardElevated,
+                shape = RoundedCornerShape(12.dp)
             )
             .padding(vertical = 6.dp, horizontal = 16.dp),
         contentAlignment = Alignment.Center
@@ -1005,7 +1044,7 @@ private fun PeriodTab(label: String, selected: Boolean, onClick: () -> Unit) {
             text = label,
             color = if (selected) AccentGreen else TextSecondary,
             fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
@@ -1028,7 +1067,7 @@ private fun ConcentrationChart(points: List<ChartPoint>) {
 
     Card(
         colors = CardDefaults.cardColors(containerColor = BgCardElevated),
-        shape = RoundedCornerShape(32.dp)
+        shape = RoundedCornerShape(24.dp)
     ) {
         Column(
             modifier = Modifier

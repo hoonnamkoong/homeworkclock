@@ -353,10 +353,12 @@ fun SelectableButton(text: String, isSelected: Boolean, onClick: () -> Unit) {
 @Composable
 fun AddButton(onClick: () -> Unit) {
     IconButton(
-        onClick = onClick, 
-        modifier = Modifier.background(BgCardElevated, RoundedCornerShape(32.dp)).size(40.dp)
-    ) { 
-        Icon(Icons.Default.Add, contentDescription = "Add", tint = TextPrimary) 
+        onClick = onClick,
+        modifier = Modifier
+            .background(BgCardElevated, RoundedCornerShape(12.dp))
+            .size(40.dp)
+    ) {
+        Icon(Icons.Default.Add, contentDescription = "Add", tint = TextPrimary)
     }
 }
 
