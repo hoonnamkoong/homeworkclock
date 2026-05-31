@@ -1,5 +1,8 @@
 import os
-from typing import List, Dict, Any, Set
+import base64
+import requests
+import json
+from typing import List, Dict, Any, Set, Optional
 from pathlib import Path
 
 
@@ -145,3 +148,87 @@ def extract_frame_image(video_dir: str, frame_index: int):
         return frame_path
 
     return None
+
+
+def evaluate_frame_with_ollama(frame_path: str) -> Dict[str, Any]:
+    """
+    올라마 qwen3-vl 모델로 프레임 이미지 정성평가
+
+    Args:
+        frame_path: 프레임 이미지 파일 경로
+
+    Returns:
+        {
+            "concentration": 1-10,
+            "state": "집중/산만/졸음/멍때림/기타",
+            "comment": "코멘트..."
+        }
+        또는 오류 시 None
+    """
+    # 1. 파일 존재 확인
+    if not os.path.exists(frame_path):
+        print(f"오류: 파일을 찾을 수 없습니다: {frame_path}")
+        return None
+
+    try:
+        # 2. 이미지를 base64로 변환
+        with open(frame_path, "rb") as f:
+            image_data = f.read()
+        base64_image = base64.b64encode(image_data).decode("utf-8")
+
+        # 3. 올라마 API 호출
+        api_url = "http://localhost:11434/api/generate"
+        prompt = """이 이미지에서 다음을 평가해주세요:
+1. 집중도 (1-10점, 10=완전 집중)
+2. 상태 (집중/산만/졸음/멍때림/기타)
+3. 간단한 코멘트 (시선/자세/표정 등 관찰)
+
+JSON 형식으로 응답:
+{
+    "concentration": 숫자,
+    "state": "상태명",
+    "comment": "코멘트"
+}"""
+
+        payload = {
+            "model": "qwen3-vl:8b-instruct-q8_0",
+            "prompt": prompt,
+            "images": [base64_image],
+            "stream": False
+        }
+
+        response = requests.post(api_url, json=payload, timeout=60)
+        response.raise_for_status()
+
+        response_data = response.json()
+        response_text = response_data.get("response", "")
+
+        # 4. 응답에서 JSON 부분 추출
+        json_start = response_text.find("{")
+        json_end = response_text.rfind("}") + 1
+
+        if json_start == -1 or json_end == 0:
+            print(f"오류: 응답에서 JSON을 찾을 수 없습니다: {response_text}")
+            return None
+
+        json_str = response_text[json_start:json_end]
+
+        # 5. JSON 파싱 후 반환
+        result = json.loads(json_str)
+        return result
+
+    except FileNotFoundError:
+        print(f"오류: 파일을 열 수 없습니다: {frame_path}")
+        return None
+    except requests.exceptions.ConnectionError:
+        print("오류: 올라마 서버에 연결할 수 없습니다. (http://localhost:11434)")
+        return None
+    except requests.exceptions.Timeout:
+        print("오류: 올라마 서버 요청이 시간 초과되었습니다.")
+        return None
+    except json.JSONDecodeError as e:
+        print(f"오류: JSON 파싱 실패: {e}")
+        return None
+    except Exception as e:
+        print(f"오류: 예상치 못한 오류 발생: {e}")
+        return None

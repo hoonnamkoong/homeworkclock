@@ -4,7 +4,7 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from analyze_concentration_frames import detect_change_points, extract_frame_image
+from analyze_concentration_frames import detect_change_points, extract_frame_image, evaluate_frame_with_ollama
 
 
 def test_detect_score_change():
@@ -140,6 +140,21 @@ def test_extract_frame_image_zero_padded():
             assert result is not None, f"Expected frame path for index {frame_index}, got None"
             assert os.path.basename(result) == expected_filename, \
                 f"Expected filename {expected_filename}, got {os.path.basename(result)}"
+
+
+def test_evaluate_frame_returns_dict():
+    """올라마 평가 결과는 dict 형식"""
+    video_dir = r"C:\Users\Hoon_DT\Downloads\새 폴더\gaze_log_20260522_160420\video_sequence_20260522_160420"
+    frame_path = extract_frame_image(video_dir, 100)
+
+    if frame_path:  # 프레임이 존재하면
+        result = evaluate_frame_with_ollama(frame_path)
+        assert isinstance(result, dict), f"Expected dict, got {type(result)}"
+        assert "concentration" in result, f"Missing 'concentration' key in {result}"
+        assert "state" in result, f"Missing 'state' key in {result}"
+        assert "comment" in result, f"Missing 'comment' key in {result}"
+        assert isinstance(result["concentration"], int), f"concentration should be int, got {type(result['concentration'])}"
+        assert 1 <= result["concentration"] <= 10, f"concentration should be 1-10, got {result['concentration']}"
 
 
 if __name__ == "__main__":
