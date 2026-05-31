@@ -68,7 +68,7 @@ fun MainScreen(
                     modifier = Modifier.fillMaxSize(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val tabs = listOf("숙제 타이머", "집중도", "공유")
+                    val tabs = listOf("타이머", "집중도", "공유")
                     tabs.forEachIndexed { index, title ->
                         val isSelected = selectedTab == index
                         Box(
@@ -128,7 +128,7 @@ fun TimerTab(
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("숙제 설정", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("타이머 설정", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 if (confirmedTasks.isNotEmpty() || currentSubject != null) {
                     IconButton(onClick = { viewModel.resetAllTasks() }) { 
                         Icon(Icons.Default.Refresh, contentDescription = null, tint = FocusRed) 
@@ -151,18 +151,10 @@ fun TimerTab(
                 if (currentSubject != null) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                            SettingsSection(title = "구분 선택") {
+                            SettingsSection(title = "예상 시간") {
                                 FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    categories.forEach { cat -> 
-                                        SelectableButton(text = cat, isSelected = currentCategory == cat, onClick = { viewModel.currentCategory.value = cat }) 
-                                    }
-                                    AddButton(onClick = { showAddCategoryDialog = true })
-                                }
-                            }
-                            SettingsSection(title = "숙제 시간") {
-                                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    (10L..60L step 10L).forEach { time -> 
-                                        SelectableButton(text = "${time}분", isSelected = currentTime == time, onClick = { viewModel.currentTime.value = time }) 
+                                    (10L..60L step 10L).forEach { time ->
+                                        SelectableButton(text = "${time}분", isSelected = currentTime == time, onClick = { viewModel.currentTime.value = time })
                                     }
                                     SelectableButton(text = "직접 입력", isSelected = currentTime !in (10L..60L step 10L), onClick = { showCustomTimeDialog = true })
                                 }
@@ -170,8 +162,8 @@ fun TimerTab(
                             SettingsSection(title = "미리 알림") {
                                 FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SelectableButton(text = "없음", isSelected = currentReminders.isEmpty(), onClick = { viewModel.currentReminders.value = emptySet() })
-                                    (5L..30L step 5L).forEach { min -> 
-                                        SelectableButton(text = "${min}분 전", isSelected = currentReminders.contains(min), onClick = { viewModel.toggleReminder(min) }) 
+                                    (5L..30L step 5L).forEach { min ->
+                                        SelectableButton(text = "${min}분 전", isSelected = currentReminders.contains(min), onClick = { viewModel.toggleReminder(min) })
                                     }
                                 }
                             }
@@ -232,7 +224,7 @@ fun TimerTab(
 
     if (showAddSubjectDialog) InputDialog(title = "과목 추가", onDismiss = { showAddSubjectDialog = false }, onConfirm = { viewModel.addSubject(it) })
     if (showAddCategoryDialog) InputDialog(title = "구분 추가", onDismiss = { showAddCategoryDialog = false }, onConfirm = { viewModel.addCategory(it) })
-    if (showCustomTimeDialog) InputDialog(title = "시간 입력(분)", isNumber = true, onDismiss = { showCustomTimeDialog = false }, onConfirm = { viewModel.currentTime.value = it.toLongOrNull() ?: 25L })
+    if (showCustomTimeDialog) InputDialog(title = "시간 입력(분)", isNumber = true, onDismiss = { showCustomTimeDialog = false }, onConfirm = { viewModel.currentTime.value = it.toLongOrNull() ?: 30L })
 }
 
 @Composable

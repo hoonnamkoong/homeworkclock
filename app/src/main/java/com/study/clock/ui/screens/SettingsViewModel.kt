@@ -29,7 +29,7 @@ class SettingsViewModel(
     
     val currentSubject = MutableStateFlow<String?>(null)
     val currentCategory = MutableStateFlow<String?>(null)
-    val currentTime = MutableStateFlow(25L) // 기본 25분
+    val currentTime = MutableStateFlow(30L) // 기본 30분
     val currentReminders = MutableStateFlow<Set<Long>>(setOf(10L)) // 기본 10분 전
     
     private val editingTask = MutableStateFlow<HomeworkTask?>(null)
