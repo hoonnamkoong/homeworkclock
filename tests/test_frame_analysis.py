@@ -317,6 +317,77 @@ def test_generate_html_report_fallback():
     assert "Frame 100" in html or "100" in html, f"Frame index not found in HTML"
 
 
+def test_process_all_logs_with_sample_data():
+    """배치 처리가 샘플 데이터로 리포트를 생성하는지 확인"""
+    from analyze_concentration_frames import process_all_logs
+    import shutil
+
+    # 임시 base_dir 생성
+    base_dir = tempfile.mkdtemp()
+    output_dir = tempfile.mkdtemp()
+
+    try:
+        # 샘플 로그 폴더 구조 생성
+        log_folder = os.path.join(base_dir, "gaze_log_test_20260531_120000")
+        os.makedirs(log_folder, exist_ok=True)
+
+        # 샘플 JSON 파일 생성
+        json_file = os.path.join(log_folder, "gaze_log_test_20260531_120000.json")
+        with open(json_file, 'w', encoding='utf-8') as f:
+            f.write('{"frame_index": 1, "score": 50, "state": "FOCUSED"}\n')
+            f.write('{"frame_index": 2, "score": 60, "state": "FOCUSED"}\n')
+            f.write('{"frame_index": 3, "score": 70, "state": "DISTRACTED"}\n')
+
+        # 샘플 비디오 프레임 디렉토리 생성
+        video_dir = os.path.join(log_folder, "video_sequence_test_20260531_120000")
+        os.makedirs(video_dir, exist_ok=True)
+
+        # 샘플 프레임 이미지 생성 (더미)
+        frame_file = os.path.join(video_dir, "frame_00002.jpg")
+        with open(frame_file, 'wb') as f:
+            f.write(b'dummy image data')
+
+        # 배치 처리 실행
+        process_all_logs(base_dir, output_dir)
+
+        # 리포트가 생성되었는지 확인
+        html_files = [f for f in os.listdir(output_dir) if f.endswith('.html')]
+        assert len(html_files) > 0, f"Expected HTML reports to be created, got {len(html_files)}"
+
+        # 리포트가 유효한 HTML인지 확인
+        first_report = os.path.join(output_dir, html_files[0])
+        with open(first_report, 'r', encoding='utf-8') as f:
+            content = f.read()
+            assert '<!DOCTYPE' in content or '<html' in content, f"Invalid HTML in {first_report}"
+    finally:
+        shutil.rmtree(base_dir, ignore_errors=True)
+        shutil.rmtree(output_dir, ignore_errors=True)
+
+
+def test_process_all_logs_creates_reports():
+    """배치 처리가 리포트를 생성하는지 확인"""
+    from analyze_concentration_frames import process_all_logs
+    import shutil
+
+    base_dir = r"C:\Users\Hoon_DT\Downloads\새 폴더"
+    output_dir = tempfile.mkdtemp()  # 임시 디렉토리
+
+    try:
+        process_all_logs(base_dir, output_dir)
+
+        # 리포트가 생성되었는지 확인
+        html_files = [f for f in os.listdir(output_dir) if f.endswith('.html')]
+        assert len(html_files) > 0, f"Expected HTML reports to be created, got {len(html_files)}"
+
+        # 첫 번째 리포트가 유효한 HTML인지 확인
+        first_report = os.path.join(output_dir, html_files[0])
+        with open(first_report, 'r', encoding='utf-8') as f:
+            content = f.read()
+            assert '<!DOCTYPE' in content or '<html' in content, f"Invalid HTML in {first_report}"
+    finally:
+        shutil.rmtree(output_dir, ignore_errors=True)
+
+
 if __name__ == "__main__":
     # 수동 테스트 실행
     test_detect_score_change()

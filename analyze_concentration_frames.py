@@ -778,3 +778,118 @@ CSS를 포함하여 완전한 HTML 문서를 만들어주세요.
     except Exception as e:
         print(f"올라마 HTML 변환 중 오류: {e}")
         return None
+
+
+def process_all_logs(base_dir: str, output_dir: str = None) -> None:
+    """
+    base_dir의 모든 gaze_log_* 폴더를 자동으로 분석
+    HTML 리포트는 output_dir에 저장 (기본값: base_dir/reports)
+
+    처리 순서:
+    1. 출력 디렉토리 생성 (없으면)
+    2. base_dir에서 gaze_log_*로 시작하는 모든 디렉토리 찾기
+    3. 각 폴더에 대해:
+       a. JSON 파일 찾기 (*.json)
+       b. 비디오 디렉토리 찾기 (video_sequence_*)
+       c. collect_evaluations_for_changes로 평가 수집
+       d. generate_html_report_with_ollama로 HTML 생성
+       e. output_dir에 {log_folder}_report.html로 저장
+    4. 진행 상황 출력 (예: "[1/10] gaze_log_20260522_160420 분석 중...")
+
+    Args:
+        base_dir: 분석할 로그 폴더들이 있는 기본 디렉토리
+        output_dir: 리포트를 저장할 디렉토리 (기본값: base_dir/reports)
+    """
+    # Step 1: 출력 디렉토리 설정 및 생성
+    if output_dir is None:
+        output_dir = os.path.join(base_dir, "reports")
+
+    os.makedirs(output_dir, exist_ok=True)
+    print(f"리포트 출력 디렉토리: {output_dir}\n")
+
+    # Step 2: gaze_log_*로 시작하는 모든 디렉토리 찾기
+    log_folders = []
+    try:
+        for item in os.listdir(base_dir):
+            item_path = os.path.join(base_dir, item)
+            if os.path.isdir(item_path) and item.startswith("gaze_log_"):
+                log_folders.append(item_path)
+    except Exception as e:
+        print(f"오류: base_dir 읽기 실패: {e}")
+        return
+
+    if not log_folders:
+        print(f"경고: {base_dir}에서 gaze_log_*로 시작하는 디렉토리를 찾을 수 없습니다.")
+        return
+
+    log_folders.sort()
+    print(f"발견된 로그 폴더: {len(log_folders)}개\n")
+
+    # Step 3: 각 폴더 분석
+    successful = 0
+    failed = 0
+
+    for idx, log_folder in enumerate(log_folders, 1):
+        folder_name = os.path.basename(log_folder)
+        print(f"[{idx}/{len(log_folders)}] {folder_name} 분석 중...")
+
+        try:
+            # Step 3a: JSON 파일 찾기
+            json_files = [f for f in os.listdir(log_folder) if f.endswith('.json')]
+            if not json_files:
+                print(f"  경고: JSON 파일을 찾을 수 없습니다.")
+                failed += 1
+                continue
+
+            json_file = os.path.join(log_folder, json_files[0])
+
+            # Step 3b: 비디오 디렉토리 찾기
+            video_dirs = [d for d in os.listdir(log_folder)
+                         if os.path.isdir(os.path.join(log_folder, d))
+                         and d.startswith("video_sequence_")]
+
+            if not video_dirs:
+                print(f"  경고: video_sequence_*로 시작하는 디렉토리를 찾을 수 없습니다.")
+                failed += 1
+                continue
+
+            video_dir = os.path.join(log_folder, video_dirs[0])
+
+            # Step 3c: 평가 수집
+            evaluations = collect_evaluations_for_changes(log_folder, json_file, video_dir)
+
+            if not evaluations:
+                print(f"  경고: 평가 데이터를 수집할 수 없습니다.")
+                failed += 1
+                continue
+
+            # Step 3d: HTML 리포트 생성
+            html_report = generate_html_report_with_ollama(log_folder, evaluations)
+
+            # Step 3e: 리포트 저장
+            report_filename = f"{folder_name}_report.html"
+            report_path = os.path.join(output_dir, report_filename)
+
+            with open(report_path, 'w', encoding='utf-8') as f:
+                f.write(html_report)
+
+            print(f"  완료: {report_filename}\n")
+            successful += 1
+
+        except Exception as e:
+            print(f"  오류: {e}\n")
+            failed += 1
+            continue
+
+    # 최종 결과 출력
+    print(f"\n{'=' * 50}")
+    print(f"처리 완료:")
+    print(f"  성공: {successful}개")
+    print(f"  실패: {failed}개")
+    print(f"  리포트 위치: {output_dir}")
+    print(f"{'=' * 50}")
+
+
+if __name__ == "__main__":
+    base_dir = r"C:\Users\Hoon_DT\Downloads\새 폴더"
+    process_all_logs(base_dir)
