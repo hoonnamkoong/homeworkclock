@@ -4,7 +4,10 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from analyze_concentration_frames import detect_change_points, extract_frame_image, evaluate_frame_with_ollama, parse_json_log
+from analyze_concentration_frames import (
+    detect_change_points, extract_frame_image, evaluate_frame_with_ollama,
+    parse_json_log, generate_html_report_with_ollama, generate_basic_html_report
+)
 
 
 def test_detect_score_change():
@@ -261,6 +264,57 @@ def test_collect_evaluations_basic():
         # change_type 검증
         assert eval_rec["change_type"] in ["score", "state"], \
             f"change_type should be 'score' or 'state', got {eval_rec['change_type']}"
+
+
+def test_generate_html_report():
+    """HTML 리포트 생성 테스트"""
+    from analyze_concentration_frames import generate_html_report_with_ollama
+
+    sample_eval = {
+        "frame_index": 100,
+        "timestamp": "3.33s",
+        "prev_score": 50,
+        "score": 60,
+        "prev_state": "FOCUSED",
+        "state": "FOCUSED",
+        "change_type": "score",
+        "frame_path": "/path/to/frame.jpg",
+        "ollama_eval": {
+            "concentration": 8,
+            "state": "집중",
+            "comment": "시선이 화면에 고정됨"
+        }
+    }
+
+    html = generate_html_report_with_ollama("test_folder", [sample_eval])
+    assert isinstance(html, str), f"Expected str, got {type(html)}"
+    assert len(html) > 0, f"HTML is empty"
+    assert "<!DOCTYPE html>" in html or "<html" in html, f"HTML structure missing in {html[:100]}"
+
+
+def test_generate_html_report_fallback():
+    """올라마 실패 시 기본 HTML 생성 테스트"""
+    from analyze_concentration_frames import generate_basic_html_report
+
+    sample_eval = {
+        "frame_index": 100,
+        "timestamp": "3.33s",
+        "prev_score": 50,
+        "score": 60,
+        "prev_state": "FOCUSED",
+        "state": "FOCUSED",
+        "change_type": "score",
+        "frame_path": "/path/to/frame.jpg",
+        "ollama_eval": {
+            "error": "Ollama failed"
+        }
+    }
+
+    html = generate_basic_html_report([sample_eval])
+    assert isinstance(html, str), f"Expected str, got {type(html)}"
+    assert len(html) > 0, f"HTML is empty"
+    assert "<!DOCTYPE html>" in html or "<html" in html, f"HTML structure missing"
+    assert "Frame 100" in html or "100" in html, f"Frame index not found in HTML"
 
 
 if __name__ == "__main__":

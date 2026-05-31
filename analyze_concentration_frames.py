@@ -4,6 +4,7 @@ import requests
 import json
 from typing import List, Dict, Any, Set, Optional
 from pathlib import Path
+from datetime import datetime
 
 
 def parse_json_log(json_file: str) -> List[Dict[str, Any]]:
@@ -355,3 +356,425 @@ def collect_evaluations_for_changes(log_folder: str,
 
     # 4. 모든 평가 레코드를 리스트로 반환
     return evaluations
+
+
+def generate_basic_html_report(evaluations: List[Dict[str, Any]]) -> str:
+    """
+    올라마 실패 시 기본 HTML 리포트 생성 (Fallback)
+
+    Args:
+        evaluations: collect_evaluations_for_changes에서 반환한 평가 데이터 리스트
+
+    Returns:
+        HTML 문자열
+    """
+    html = """<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>집중도 분석 리포트</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #333;
+            padding: 20px;
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            overflow: hidden;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 40px;
+            text-align: center;
+        }
+        .header h1 {
+            font-size: 32px;
+            margin-bottom: 10px;
+        }
+        .header p {
+            font-size: 16px;
+            opacity: 0.9;
+        }
+        .content {
+            padding: 40px;
+        }
+        .frame-card {
+            background: #f8f9fa;
+            border: 1px solid #dee2e6;
+            border-radius: 8px;
+            padding: 24px;
+            margin-bottom: 24px;
+            transition: all 0.3s ease;
+        }
+        .frame-card:hover {
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+            border-color: #667eea;
+        }
+        .frame-header {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 16px;
+            margin-bottom: 20px;
+            padding-bottom: 20px;
+            border-bottom: 2px solid #dee2e6;
+        }
+        .frame-header-item {
+            display: flex;
+            flex-direction: column;
+        }
+        .frame-header-item label {
+            font-size: 12px;
+            font-weight: 600;
+            color: #666;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 4px;
+        }
+        .frame-header-item value {
+            font-size: 18px;
+            font-weight: 500;
+            color: #333;
+        }
+        .frame-details {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        .detail-group {
+            padding: 16px;
+            background: white;
+            border-radius: 6px;
+        }
+        .detail-group h3 {
+            font-size: 14px;
+            font-weight: 600;
+            color: #667eea;
+            margin-bottom: 12px;
+            text-transform: uppercase;
+        }
+        .detail-row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+        .detail-row:last-child {
+            margin-bottom: 0;
+        }
+        .detail-label {
+            color: #666;
+            font-weight: 500;
+        }
+        .detail-value {
+            color: #333;
+            font-weight: 600;
+        }
+        .score-change {
+            display: inline-block;
+            padding: 6px 12px;
+            background: #e7f3ff;
+            color: #0066cc;
+            border-radius: 4px;
+            font-weight: 600;
+            font-size: 12px;
+        }
+        .state-change {
+            display: inline-block;
+            padding: 6px 12px;
+            background: #fff1e6;
+            color: #ff7700;
+            border-radius: 4px;
+            font-weight: 600;
+            font-size: 12px;
+        }
+        .footer {
+            background: #f8f9fa;
+            padding: 20px 40px;
+            text-align: center;
+            color: #666;
+            font-size: 12px;
+        }
+        @media (max-width: 768px) {
+            .frame-header {
+                grid-template-columns: 1fr;
+            }
+            .frame-details {
+                grid-template-columns: 1fr;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>집중도 분석 리포트</h1>
+            <p>프레임 변화점 평가 결과</p>
+        </div>
+        <div class="content">
+"""
+
+    for eval_rec in evaluations:
+        frame_index = eval_rec.get("frame_index", "N/A")
+        timestamp = eval_rec.get("timestamp", "N/A")
+        prev_score = eval_rec.get("prev_score", "N/A")
+        score = eval_rec.get("score", "N/A")
+        prev_state = eval_rec.get("prev_state", "N/A")
+        state = eval_rec.get("state", "N/A")
+        change_type = eval_rec.get("change_type", "N/A")
+
+        html += f"""            <div class="frame-card">
+                <div class="frame-header">
+                    <div class="frame-header-item">
+                        <label>프레임</label>
+                        <value>{frame_index}</value>
+                    </div>
+                    <div class="frame-header-item">
+                        <label>타임스탬프</label>
+                        <value>{timestamp}</value>
+                    </div>
+                    <div class="frame-header-item">
+                        <label>변화 유형</label>
+                        <value>{'점수 변화' if change_type == 'score' else '상태 변화'}</value>
+                    </div>
+                </div>
+                <div class="frame-details">
+                    <div class="detail-group">
+                        <h3>점수</h3>
+                        <div class="detail-row">
+                            <span class="detail-label">이전:</span>
+                            <span class="detail-value">{prev_score}</span>
+                        </div>
+                        <div class="detail-row">
+                            <span class="detail-label">현재:</span>
+                            <span class="detail-value">{score}</span>
+                        </div>
+"""
+        if change_type == "score":
+            score_diff = score - prev_score if isinstance(score, int) and isinstance(prev_score, int) else "N/A"
+            html += f"""                        <div class="detail-row" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #eee;">
+                            <span class="detail-label">변화:</span>
+                            <span class="score-change">{'+' if score_diff > 0 else ''}{score_diff}</span>
+                        </div>
+"""
+
+        html += """                    </div>
+                    <div class="detail-group">
+                        <h3>상태</h3>
+                        <div class="detail-row">
+                            <span class="detail-label">이전:</span>
+                            <span class="detail-value">"""
+
+        state_labels = {
+            "FOCUSED": "집중",
+            "DISTRACTED": "산만",
+            "ABSENT": "부재중"
+        }
+        html += state_labels.get(prev_state, prev_state)
+        html += """</span>
+                        </div>
+                        <div class="detail-row">
+                            <span class="detail-label">현재:</span>
+                            <span class="detail-value">"""
+        html += state_labels.get(state, state)
+
+        html += """</span>
+                        </div>
+"""
+        if change_type == "state":
+            html += f"""                        <div class="detail-row" style="margin-top: 10px; padding-top: 10px; border-top: 1px solid #eee;">
+                            <span class="detail-label">변화:</span>
+                            <span class="state-change">{state_labels.get(prev_state, prev_state)} → {state_labels.get(state, state)}</span>
+                        </div>
+"""
+
+        html += """                    </div>
+                </div>
+            </div>
+"""
+
+    html += """        </div>
+        <div class="footer">
+            <p>이 리포트는 자동 생성되었습니다. 정확한 분석을 위해 올라마 서버 연결을 확인하세요.</p>
+        </div>
+    </div>
+</body>
+</html>
+"""
+
+    return html
+
+
+def generate_html_report_with_ollama(folder_path: str, evaluations: List[Dict[str, Any]]) -> str:
+    """
+    올라마를 통해 마크다운 형식으로 변환한 평가 데이터를 HTML로 만들기
+
+    Args:
+        folder_path: 폴더 경로 (로깅/참고용)
+        evaluations: collect_evaluations_for_changes에서 반환한 평가 데이터 리스트
+
+    Returns:
+        HTML 문자열 (올라마 실패 시 기본 HTML)
+    """
+    # Step 1: 평가 데이터를 마크다운 형식으로 변환
+    markdown_content = _evaluations_to_markdown(evaluations)
+
+    # Step 2: 올라마에게 마크다운을 HTML로 변환 요청
+    try:
+        html = _convert_markdown_to_html_with_ollama(markdown_content)
+        if html:
+            return html
+    except Exception as e:
+        print(f"올라마 HTML 변환 실패: {e}")
+
+    # Step 3: 올라마 실패 시 기본 HTML로 fallback
+    print("기본 HTML 리포트로 전환합니다.")
+    return generate_basic_html_report(evaluations)
+
+
+def _evaluations_to_markdown(evaluations: List[Dict[str, Any]]) -> str:
+    """
+    평가 데이터를 마크다운 형식으로 변환
+
+    Args:
+        evaluations: 평가 데이터 리스트
+
+    Returns:
+        마크다운 형식의 문자열
+    """
+    markdown = """# 집중도 분석 리포트
+
+## 개요
+- 분석 시간: {timestamp}
+- 총 변화점: {total_changes}개
+
+""".format(
+        timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        total_changes=len(evaluations)
+    )
+
+    state_labels = {
+        "FOCUSED": "집중",
+        "DISTRACTED": "산만",
+        "ABSENT": "부재중"
+    }
+
+    for i, eval_rec in enumerate(evaluations, 1):
+        frame_index = eval_rec.get("frame_index", "N/A")
+        timestamp = eval_rec.get("timestamp", "N/A")
+        prev_score = eval_rec.get("prev_score", "N/A")
+        score = eval_rec.get("score", "N/A")
+        prev_state = eval_rec.get("prev_state", "N/A")
+        state = eval_rec.get("state", "N/A")
+        change_type = eval_rec.get("change_type", "N/A")
+        ollama_eval = eval_rec.get("ollama_eval", {})
+
+        markdown += f"""## 변화점 {i}: Frame {frame_index}
+
+**기본 정보:**
+- 타임스탬프: {timestamp}
+- 변화 유형: {'점수 변화' if change_type == 'score' else '상태 변화'}
+
+**점수 변화:**
+- 이전: {prev_score}점
+- 현재: {score}점"""
+
+        if isinstance(score, int) and isinstance(prev_score, int):
+            score_diff = score - prev_score
+            markdown += f"""
+- 변화: {'+' if score_diff > 0 else ''}{score_diff}점"""
+
+        markdown += f"""
+
+**상태 변화:**
+- 이전: {state_labels.get(prev_state, prev_state)}
+- 현재: {state_labels.get(state, state)}
+
+"""
+
+        if "error" not in ollama_eval:
+            concentration = ollama_eval.get("concentration", "N/A")
+            state_eval = ollama_eval.get("state", "N/A")
+            comment = ollama_eval.get("comment", "N/A")
+
+            markdown += f"""**올라마 평가:**
+- 집중도: {concentration}/10
+- 상태: {state_eval}
+- 코멘트: {comment}
+
+"""
+
+    return markdown
+
+
+def _convert_markdown_to_html_with_ollama(markdown_content: str) -> Optional[str]:
+    """
+    올라마를 통해 마크다운을 HTML로 변환
+
+    Args:
+        markdown_content: 마크다운 형식의 컨텐츠
+
+    Returns:
+        HTML 문자열 또는 None (실패 시)
+    """
+    try:
+        api_url = "http://localhost:11434/api/generate"
+
+        prompt = f"""다음 마크다운을 보기 좋은 HTML로 변환해주세요.
+CSS를 포함하여 완전한 HTML 문서를 만들어주세요.
+색상은 전문적이고 현대적인 디자인을 사용하세요.
+
+마크다운 내용:
+{markdown_content}
+
+응답은 <!DOCTYPE html>부터 시작하는 완전한 HTML만 제공해주세요.
+다른 설명이나 코멘트는 추가하지 마세요."""
+
+        payload = {
+            "model": "qwen3-vl:8b-instruct-q8_0",
+            "prompt": prompt,
+            "stream": False
+        }
+
+        response = requests.post(api_url, json=payload, timeout=120)
+        response.raise_for_status()
+
+        response_data = response.json()
+        response_text = response_data.get("response", "")
+
+        # HTML 부분 추출 (<!DOCTYPE html>부터 </html>까지)
+        html_start = response_text.find("<!DOCTYPE html>")
+        if html_start == -1:
+            html_start = response_text.find("<html")
+
+        html_end = response_text.rfind("</html>") + len("</html>")
+
+        if html_start == -1 or html_end <= html_start:
+            print("올라마 응답에서 HTML을 찾을 수 없습니다.")
+            return None
+
+        html = response_text[html_start:html_end]
+        return html if html else None
+
+    except requests.exceptions.ConnectionError:
+        print("올라마 서버에 연결할 수 없습니다. (http://localhost:11434)")
+        return None
+    except requests.exceptions.Timeout:
+        print("올라마 서버 요청이 시간 초과되었습니다.")
+        return None
+    except Exception as e:
+        print(f"올라마 HTML 변환 중 오류: {e}")
+        return None
