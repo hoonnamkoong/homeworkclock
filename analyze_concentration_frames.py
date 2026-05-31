@@ -273,3 +273,85 @@ JSON 형식으로 응답:
     except Exception as e:
         print(f"오류: 예상치 못한 오류 발생: {e}")
         return None
+
+
+def collect_evaluations_for_changes(log_folder: str,
+                                   json_file: str,
+                                   video_dir: str) -> List[Dict[str, Any]]:
+    """
+    변화점별로 올라마 평가 수집
+
+    Args:
+        log_folder: 로그 폴더 경로 (미사용, 호환성 유지)
+        json_file: JSON 로그 파일 경로
+        video_dir: 비디오 프레임 디렉토리 경로
+
+    Returns:
+        [{
+            "frame_index": int,
+            "timestamp": "X.XXs",
+            "prev_score": int,
+            "score": int,
+            "prev_state": str,
+            "state": str,
+            "change_type": "score" | "state",
+            "frame_path": str,
+            "ollama_eval": {"concentration": int, "state": str, "comment": str} | {"error": str}
+        }, ...]
+    """
+    # 1. parse_json_log로 프레임 데이터 파싱
+    frame_data = parse_json_log(json_file)
+    if not frame_data:
+        print(f"오류: 파싱된 프레임 데이터가 없습니다: {json_file}")
+        return []
+
+    # 2. detect_change_points로 변화점 감지
+    changes = detect_change_points(frame_data)
+    if not changes:
+        print("정보: 감지된 변화점이 없습니다.")
+        return []
+
+    # 3. 변화점 각각에 대해 올라마 평가 수집
+    evaluations = []
+    total_changes = len(changes)
+
+    for idx, change in enumerate(changes, 1):
+        frame_index = change.get("frame_index")
+
+        # a. extract_frame_image로 프레임 이미지 경로 추출
+        frame_path = extract_frame_image(video_dir, frame_index)
+
+        # 프레임을 못 찾으면 에러 정보와 함께 계속 진행
+        if not frame_path:
+            ollama_eval = {"error": f"Frame image not found for index {frame_index}"}
+        else:
+            # b. evaluate_frame_with_ollama로 올라마 평가 수집
+            ollama_eval = evaluate_frame_with_ollama(frame_path)
+            if ollama_eval is None:
+                ollama_eval = {"error": f"Ollama evaluation failed for frame {frame_index}"}
+
+        # timestamp 계산 (frame_index / 30, 대략 30fps 가정)
+        timestamp = f"{frame_index / 30:.2f}s"
+
+        # c. 결과를 evaluation_record 딕셔너리로 조합
+        eval_record = {
+            "frame_index": frame_index,
+            "timestamp": timestamp,
+            "prev_score": change.get("prev_score"),
+            "score": change.get("score"),
+            "prev_state": change.get("prev_state"),
+            "state": change.get("state"),
+            "change_type": change.get("change_type"),
+            "frame_path": frame_path if frame_path else "NOT_FOUND",
+            "ollama_eval": ollama_eval
+        }
+        evaluations.append(eval_record)
+
+        # d. 진행 상황 출력
+        change_desc = f"{change.get('prev_state')} → {change.get('state')}" \
+            if change.get("change_type") == "state" \
+            else f"SCORE {change.get('prev_score')} → {change.get('score')}"
+        print(f"[{idx}/{total_changes}] Frame {frame_index} ({timestamp}): {change_desc}")
+
+    # 4. 모든 평가 레코드를 리스트로 반환
+    return evaluations

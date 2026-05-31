@@ -227,6 +227,42 @@ def test_parse_json_log_nonexistent_file():
     assert len(frames) == 0, f"Expected 0 frames from nonexistent file, got {len(frames)}"
 
 
+def test_collect_evaluations_basic():
+    """기본적인 평가 수집 테스트"""
+    from analyze_concentration_frames import collect_evaluations_for_changes
+
+    log_folder = r"C:\Users\Hoon_DT\Downloads\새 폴더\gaze_log_20260522_160420"
+    json_file = os.path.join(log_folder, "gaze_log_20260522_160420.json")
+    video_dir = os.path.join(log_folder, "video_sequence_20260522_160420")
+
+    evaluations = collect_evaluations_for_changes(log_folder, json_file, video_dir)
+
+    # 검증
+    assert isinstance(evaluations, list), f"Expected list, got {type(evaluations)}"
+    assert len(evaluations) > 0, f"Expected evaluations, got {len(evaluations)}"
+
+    for eval_rec in evaluations:
+        # 필수 키 확인
+        assert "frame_index" in eval_rec, f"Missing frame_index in {eval_rec}"
+        assert "timestamp" in eval_rec, f"Missing timestamp in {eval_rec}"
+        assert "prev_score" in eval_rec, f"Missing prev_score in {eval_rec}"
+        assert "score" in eval_rec, f"Missing score in {eval_rec}"
+        assert "prev_state" in eval_rec, f"Missing prev_state in {eval_rec}"
+        assert "state" in eval_rec, f"Missing state in {eval_rec}"
+        assert "change_type" in eval_rec, f"Missing change_type in {eval_rec}"
+        assert "frame_path" in eval_rec, f"Missing frame_path in {eval_rec}"
+        assert "ollama_eval" in eval_rec, f"Missing ollama_eval in {eval_rec}"
+
+        # 데이터 타입 검증
+        assert isinstance(eval_rec["frame_index"], int), f"frame_index should be int"
+        assert isinstance(eval_rec["timestamp"], str), f"timestamp should be str"
+        assert isinstance(eval_rec["ollama_eval"], dict), f"ollama_eval should be dict"
+
+        # change_type 검증
+        assert eval_rec["change_type"] in ["score", "state"], \
+            f"change_type should be 'score' or 'state', got {eval_rec['change_type']}"
+
+
 if __name__ == "__main__":
     # 수동 테스트 실행
     test_detect_score_change()
@@ -270,5 +306,8 @@ if __name__ == "__main__":
 
     test_parse_json_log_nonexistent_file()
     print("✓ test_parse_json_log_nonexistent_file passed")
+
+    test_collect_evaluations_basic()
+    print("✓ test_collect_evaluations_basic passed")
 
     print("\nAll tests passed!")
