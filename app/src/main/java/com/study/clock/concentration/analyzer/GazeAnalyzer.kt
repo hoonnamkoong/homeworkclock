@@ -65,6 +65,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val writingAssessor = WritingAssessor()
     private val pitchYawChangeFilter = PitchYawChangeFilter()
     private val adaptiveCalibration = AdaptiveCalibration()
+    private val concentrationTrendAnalyzer = ConcentrationTrendAnalyzer()
+    private val handMovementTracker = HandMovementTracker()
 
     data class GazeData(
         val timestamp: Long,
@@ -81,9 +83,20 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     /**
      * 필기 활동량(writingActivity) 보조 지표를 수용하도록 analyze 확장
      * 개선: 몸통 감지 여부를 고려하여 ABSENT 판정 정확도 향상
+     * 개선: 손 무게중심으로 필기 속도/떨림 추적
      */
-    fun analyze(result: FaceLandmarkerResult?, writingActivity: Float = 0f, bodyDetected: Boolean = false): GazeResult {
+    fun analyze(
+        result: FaceLandmarkerResult?,
+        writingActivity: Float = 0f,
+        bodyDetected: Boolean = false,
+        handCentroid: PointF? = null
+    ): GazeResult {
         val now = System.currentTimeMillis()
+
+        // 손 움직임 추적 (펜의 움직임 속도, 떨림)
+        if (handCentroid != null && writingActivity > 0.5f) {
+            handMovementTracker.updatePosition(now, handCentroid)
+        }
 
         // === [모듈 1] 얼굴 미감지 시 스마트 프레임 유예 버퍼 처리 ===
         if (result == null || result.faceLandmarks().isEmpty()) {
@@ -230,13 +243,23 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 다음 유예 버퍼를 위한 상태 캐싱 (보정된 각도인 relativePitch 적용)
         gracePeriodBuffer.cacheValidState(state, relativePitch)
 
+        // === 10. 시간 축 트렌드 분석 (방안 A) ===
+        val stateScore = GazeState.valueOf(state).score
+        val trendAnalysis = concentrationTrendAnalyzer.analyzeScore(stateScore.toFloat(), now)
+
+        // === 11. 손 움직임 품질 분석 (방안 C) ===
+        val writingQuality = handMovementTracker.getWritingQuality()
+
         return GazeResult(
             state = state,
             saccadeRate = saccadeRate,
             deviation = normalizedSigma,
             ear = ear,
             yaw = relativeYaw,
-            pitch = relativePitch
+            pitch = relativePitch,
+            trendDirection = trendAnalysis.trendDirection,
+            finalScore = trendAnalysis.finalScore,
+            writingQuality = writingQuality
         )
     }
 
@@ -392,6 +415,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         gracePeriodBuffer.reset()
         pitchYawChangeFilter.reset()
         adaptiveCalibration.reset()
+        handMovementTracker.reset()
+        concentrationTrendAnalyzer.reset()
         baselineYaw = 0f
         baselinePitch = 0f
         eyeClosedStartTime = 0L
@@ -599,6 +624,180 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
     }
 
+    /**
+     * 모듈 6: 집중도 시간 축 트렌드 분석기 (방안 A)
+     * 최근 60초 이동평균 vs 5초 순간 점수 비교
+     * 추세: 상승(회복) / 평탄(유지) / 하강(피로)
+     */
+    private class ConcentrationTrendAnalyzer {
+        private val scoreHistory = mutableListOf<Pair<Long, Float>>()
+        private val TREND_WINDOW_MS = 60_000L  // 60초
+
+        fun analyzeScore(currentScore: Float, timestamp: Long): TrendAnalysis {
+            scoreHistory.add(timestamp to currentScore)
+            scoreHistory.removeAll { timestamp - it.first > TREND_WINDOW_MS }
+
+            // 최근 60초 이동평균
+            val trend60s = if (scoreHistory.isNotEmpty()) {
+                scoreHistory.map { it.second }.average().toFloat()
+            } else {
+                currentScore
+            }
+
+            // 최근 5초 순간 점수
+            val recentScores = scoreHistory.filter { timestamp - it.first <= 5000L }
+            val trend5s = if (recentScores.isNotEmpty()) {
+                recentScores.map { it.second }.average().toFloat()
+            } else {
+                currentScore
+            }
+
+            // 추세 판정: 기울기 계산
+            val trendSlope = if (scoreHistory.size >= 2) {
+                val oldest = scoreHistory.first()
+                val newest = scoreHistory.last()
+                val timeDiffMs = newest.first - oldest.first
+                if (timeDiffMs > 0) {
+                    (newest.second - oldest.second) / (timeDiffMs / 1000f)
+                } else 0f
+            } else 0f
+
+            val trendDirection = when {
+                trendSlope > 0.5f -> "RECOVERING"  // 상승 (회복 중)
+                trendSlope > -0.5f -> "STABLE"     // 평탄 (정상)
+                else -> "FATIGUING"                // 하강 (피로)
+            }
+
+            // 추세 계수 적용
+            val trendCoefficient = when {
+                trendSlope > 0.5f -> 0.1f   // 상승 추세: +10%
+                trendSlope > -0.5f -> 0f    // 평탄: ±0%
+                else -> -0.15f               // 하강 추세: -15%
+            }
+
+            val finalScore = (currentScore * (1.0f + trendCoefficient)).coerceIn(0f, 100f)
+
+            return TrendAnalysis(currentScore, trend5s, trend60s, trendDirection, finalScore)
+        }
+
+        fun reset() {
+            scoreHistory.clear()
+        }
+    }
+
+    data class TrendAnalysis(
+        val instantScore: Float,
+        val trend5s: Float,
+        val trend60s: Float,
+        val trendDirection: String,
+        val finalScore: Float
+    )
+
+    /**
+     * 모듈 7: 손 움직임 추적기 (방안 C, 펜 중심)
+     * 손/펜의 무게중심 추적
+     * - 필기 속도: 손 이동 거리 / 시간
+     * - 손 떨림: 2-5Hz 진전 감지
+     * - 움직임 안정도: 속도의 일관성
+     */
+    private class HandMovementTracker {
+        private val recentPositions = mutableListOf<Pair<Long, PointF>>()
+        private val HISTORY_WINDOW_MS = 1000L  // 최근 1초
+
+        fun updatePosition(timestamp: Long, handCenter: PointF) {
+            recentPositions.add(timestamp to handCenter)
+            recentPositions.removeAll { timestamp - it.first > HISTORY_WINDOW_MS }
+        }
+
+        fun getWritingQuality(): Float {
+            if (recentPositions.size < 2) return 0f
+
+            // 1. 필기 속도 (정규화: 0-1)
+            val writingSpeed = calculateWritingSpeed()
+            val speedScore = (writingSpeed * 2.0f).coerceIn(0f, 1f)  // 0.5 이상이면 1.0
+
+            // 2. 손 떨림 (정규화: 0-1, 높을수록 안정적)
+            val handTremor = calculateHandTremor()
+            val tremorScore = 1.0f - handTremor.coerceIn(0f, 1f)
+
+            // 3. 움직임 안정도 (속도 일관성, 정규화: 0-1)
+            val stabilityScore = calculateMovementStability()
+
+            // 가중치 조합
+            return (speedScore * 0.5f) + (tremorScore * 0.3f) + (stabilityScore * 0.2f)
+        }
+
+        private fun calculateWritingSpeed(): Float {
+            if (recentPositions.size < 2) return 0f
+
+            var totalDistance = 0f
+            for (i in 1 until recentPositions.size) {
+                val prev = recentPositions[i - 1]
+                val curr = recentPositions[i]
+                val dx = curr.second.x - prev.second.x
+                val dy = curr.second.y - prev.second.y
+                val distance = sqrt(dx * dx + dy * dy)
+                totalDistance += distance
+            }
+
+            val timeMs = recentPositions.last().first - recentPositions.first().first
+            return if (timeMs > 0) {
+                (totalDistance / (timeMs / 1000f)) * 0.01f  // 정규화
+            } else 0f
+        }
+
+        private fun calculateHandTremor(): Float {
+            if (recentPositions.size < 3) return 0f
+
+            // 연속된 프레임 간 거리 변화의 표준편차 (떨림 지표)
+            val distances = mutableListOf<Float>()
+            for (i in 1 until recentPositions.size) {
+                val prev = recentPositions[i - 1]
+                val curr = recentPositions[i]
+                val dx = curr.second.x - prev.second.x
+                val dy = curr.second.y - prev.second.y
+                val distance = sqrt(dx * dx + dy * dy)
+                distances.add(distance)
+            }
+
+            return if (distances.isNotEmpty()) {
+                val mean = distances.average()
+                val variance = distances.map { (it - mean) * (it - mean) }.average()
+                sqrt(variance) * 0.1f  // 정규화
+            } else 0f
+        }
+
+        private fun calculateMovementStability(): Float {
+            if (recentPositions.size < 3) return 1f
+
+            // 속도의 일관성: 속도 변화가 작을수록 안정적
+            val speeds = mutableListOf<Float>()
+            for (i in 1 until recentPositions.size) {
+                val prev = recentPositions[i - 1]
+                val curr = recentPositions[i]
+                val dx = curr.second.x - prev.second.x
+                val dy = curr.second.y - prev.second.y
+                val distance = sqrt(dx * dx + dy * dy)
+                val timeMs = (curr.first - prev.first).toFloat()
+                if (timeMs > 0) {
+                    speeds.add(distance / (timeMs / 1000f))
+                }
+            }
+
+            return if (speeds.size >= 2) {
+                val mean = speeds.average()
+                val variance = speeds.map { (it - mean) * (it - mean) }.average()
+                val stdDev = sqrt(variance)
+                // 표준편차가 작을수록 안정적 (1 - 정규화)
+                (1.0f - (stdDev * 0.01f).coerceIn(0f, 1f))
+            } else 1f
+        }
+
+        fun reset() {
+            recentPositions.clear()
+        }
+    }
+
     companion object {
         // EAR 랜드마크 인덱스 (MediaPipe 478-point)
         private val LEFT_EYE_INDICES = intArrayOf(33, 159, 158, 133, 153, 145)
@@ -630,5 +829,8 @@ data class GazeResult(
     val deviation: Float,
     val ear: Float = 0f,
     val yaw: Float = 0f,
-    val pitch: Float = 0f
+    val pitch: Float = 0f,
+    val trendDirection: String? = null,  // 상승/평탄/하강
+    val finalScore: Float? = null,       // 추세 반영 최종 점수
+    val writingQuality: Float = 0f       // 손 움직임 품질 (0-1)
 )

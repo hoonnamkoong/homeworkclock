@@ -1,5 +1,6 @@
 package com.study.clock.concentration.engine
 
+import android.graphics.PointF
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.study.clock.concentration.analyzer.GazeAnalyzer
 import com.study.clock.concentration.analyzer.GazeResult
@@ -8,14 +9,14 @@ import kotlin.math.roundToInt
 import java.util.ArrayDeque
 
 enum class GazeState(val score: Int) {
-    FOCUSED(100), 
+    FOCUSED(100),
     ACTIVE_NOTE_TAKING(100),
     THINKING(100),
     BALANCED_ADJUSTING(85),
     MAINTAINING(70),
-    CALIBRATING(70), 
+    CALIBRATING(70),
     ERROR(70),
-    DISTRACTED(30), 
+    DISTRACTED(30),
     DROWSY(20),
     FALLING_ASLEEP(10),
     ABSENT(0)
@@ -23,7 +24,7 @@ enum class GazeState(val score: Int) {
 
 class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val gazeAnalyzer = GazeAnalyzer(config)
-    
+
     // LLM 토론 합의: O(1) 처리 속도를 보장하는 ArrayDeque 사용 및 동시성 보호를 위한 Lock
     private val scoreHistory = ArrayDeque<Int>()
     private val lock = Any()
@@ -32,8 +33,13 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         private const val MAX_HISTORY_SIZE = 300
     }
 
-    fun processResult(result: FaceLandmarkerResult?, writingActivity: Float = 0f, bodyDetected: Boolean = false): GazeResult {
-        val gazeResult = gazeAnalyzer.analyze(result, writingActivity, bodyDetected)
+    fun processResult(
+        result: FaceLandmarkerResult?,
+        writingActivity: Float = 0f,
+        bodyDetected: Boolean = false,
+        handCentroid: PointF? = null
+    ): GazeResult {
+        val gazeResult = gazeAnalyzer.analyze(result, writingActivity, bodyDetected, handCentroid)
         
         val stateEnum = try {
             GazeState.valueOf(gazeResult.state)

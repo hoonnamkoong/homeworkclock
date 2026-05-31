@@ -1,6 +1,7 @@
 package com.study.clock.ml
 
 import android.content.Context
+import android.graphics.PointF
 import com.google.mediapipe.framework.image.MPImage
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.study.clock.concentration.config.AnalysisConfig
@@ -14,6 +15,7 @@ sealed class VisionResult {
         val timestampMs: Long,
         val faceResult: FaceLandmarkerResult?,
         val hasHand: Boolean,
+        val handCentroid: PointF? = null,  // 손/펜 무게중심 (손목 기준)
         val hasPose: Boolean,
         val objects: Map<String, Float>
     ) : VisionResult()
@@ -29,6 +31,7 @@ class VisionOrchestrator(
     // LLM 합의안: 지연 초기화(lazy) 적용으로 OOM 방지 및 메모리 최적화
     // 초기 콜백을 내부 변수로 감싸 단일 Result 로 방출합니다.
     @Volatile private var latestHandResult = false
+    @Volatile private var latestHandCentroid: PointF? = null
     @Volatile private var latestPoseResult = false
     @Volatile private var latestObjectResult = emptyMap<String, Float>()
 
@@ -39,6 +42,7 @@ class VisionOrchestrator(
                 timestampMs = System.currentTimeMillis(),
                 faceResult = faceResult,
                 hasHand = latestHandResult,
+                handCentroid = latestHandCentroid,
                 hasPose = latestPoseResult,
                 objects = latestObjectResult
             ))
@@ -46,7 +50,10 @@ class VisionOrchestrator(
     }
 
     private val handTracker by lazy {
-        HandTracker(context) { hasHand -> latestHandResult = hasHand }
+        HandTracker(context) { result ->
+            latestHandResult = result.hasHand
+            latestHandCentroid = result.handCentroid
+        }
     }
 
     private val poseTracker by lazy {

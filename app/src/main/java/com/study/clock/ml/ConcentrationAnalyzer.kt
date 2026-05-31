@@ -46,8 +46,13 @@ class ConcentrationAnalyzer(
                 // 손이 감지되면 필기 활동(Writing Activity)으로 간주하여 1.0f 전달
                 val writingActivity = if (isHandDetected) 1.0f else 0.0f
 
-                // 집중도 엔진 처리 (몸통 감지 정보도 전달하여 ABSENT 판정 정확도 개선)
-                val gazeResult = concentrationManager.processResult(result.faceResult, writingActivity, result.hasPose)
+                // 집중도 엔진 처리 (몸통 감지 정보, 손 무게중심 정보도 전달)
+                val gazeResult = concentrationManager.processResult(
+                    result.faceResult,
+                    writingActivity,
+                    result.hasPose,
+                    result.handCentroid
+                )
                 
                 // 역발상 페널티 및 긍정적 보상 (2초 유예 적용)
                 val nowTime = System.currentTimeMillis()
