@@ -1,0 +1,25 @@
+============================= test session starts =============================
+platform win32 -- Python 3.12.10, pytest-9.0.3, pluggy-1.6.0 -- C:\Users\Hoon_DT\AppData\Local\Programs\Python\Python312\python.exe
+cachedir: .pytest_cache
+rootdir: c:\Users\Hoon_DT\gemini\homework-clock
+plugins: anyio-4.3.0
+collecting ... collected 24 items
+
+tests/test_frame_analysis.py::test_detect_score_change PASSED            [  4%]
+tests/test_frame_analysis.py::test_detect_state_change PASSED            [  8%]
+tests/test_frame_analysis.py::test_skip_long_absent PASSED               [ 12%]
+tests/test_frame_analysis.py::test_no_change PASSED                      [ 16%]
+tests/test_frame_analysis.py::test_state_change_after_absent PASSED      [ 20%]
+tests/test_frame_analysis.py::test_multiple_changes PASSED               [ 25%]
+tests/test_frame_analysis.py::test_extract_frame_image_not_exists PASSED [ 29%]
+tests/test_frame_analysis.py::test_extract_frame_image_exists PASSED     [ 33%]
+tests/test_frame_analysis.py::test_extract_frame_image_zero_padded PASSED [ 37%]
+tests/test_frame_analysis.py::test_evaluate_frame_returns_dict PASSED    [ 41%]
+tests/test_frame_analysis.py::test_evaluate_frame_retry_logic PASSED     [ 45%]
+tests/test_frame_analysis.py::test_evaluate_frame_with_missing_file PASSED [ 50%]
+tests/test_frame_analysis.py::test_parse_json_log PASSED                 [ 54%]
+tests/test_frame_analysis.py::test_parse_json_log_filters_incomplete PASSED [ 58%]
+tests/test_frame_analysis.py::test_parse_json_log_skips_invalid_json PASSED [ 62%]
+tests/test_frame_analysis.py::test_parse_json_log_empty_file PASSED      [ 66%]
+tests/test_frame_analysis.py::test_parse_json_log_nonexistent_file PASSED [ 70%]
+tests/test_frame_analysis.py::test_collect_evaluations_basic 

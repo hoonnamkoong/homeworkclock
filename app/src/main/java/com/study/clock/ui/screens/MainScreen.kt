@@ -1,0 +1,1185 @@
+package com.study.clock.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.study.clock.data.HomeworkTask
+import com.study.clock.data.ConcentrationRecord
+import com.study.clock.data.PairingState
+import com.study.clock.ui.components.HcButton
+import com.study.clock.ui.components.HcCard
+import com.study.clock.ui.components.HcChip
+import com.study.clock.ui.components.HcToggleRow
+import com.study.clock.ui.theme.*
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import java.text.SimpleDateFormat
+import java.util.*
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(
+    viewModel: SettingsViewModel,
+    onStartTimer: (List<HomeworkTask>) -> Unit
+) {
+    val selectedTab by viewModel.selectedTab.collectAsState()
+
+    Scaffold(
+        containerColor = BgPrimary,
+        bottomBar = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(BgCardElevated)
+                    .navigationBarsPadding() // 안드로이드 시스템 바와 겹침 원천 차단!
+                    .height(40.dp) // 70% 축소 완료 (기존 58.dp -> 40.dp)
+                    .border(width = 0.5.dp, color = TextSecondary.copy(alpha = 0.1f))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val tabs = listOf("숙제 타이머", "집중도", "공유")
+                    tabs.forEachIndexed { index, title ->
+                        val isSelected = selectedTab == index
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    viewModel.selectedTab.value = index
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = title,
+                                // 청록색 선이 사라졌으므로 서체 명도 단계와 Bold 여부로 미니멀하고 확실하게 상태를 구분함
+                                color = if (isSelected) TextPrimary else TextSecondary.copy(alpha = 0.6f),
+                                fontSize = 14.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding)) {
+            when (selectedTab) {
+                0 -> TimerTab(viewModel, onStartTimer)
+                1 -> ConcentrationTab(viewModel)
+                2 -> ShareTab(viewModel)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TimerTab(
+    viewModel: SettingsViewModel,
+    onStartTimer: (List<HomeworkTask>) -> Unit
+) {
+    val subjects by viewModel.subjects.collectAsState()
+    val categories by viewModel.categories.collectAsState()
+    val confirmedTasks by viewModel.confirmedTasks.collectAsState()
+    
+    val currentSubject by viewModel.currentSubject.collectAsState()
+    val currentCategory by viewModel.currentCategory.collectAsState()
+    val currentTime by viewModel.currentTime.collectAsState()
+    val currentReminders by viewModel.currentReminders.collectAsState()
+
+    var showAddSubjectDialog by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var showCustomTimeDialog by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("숙제 설정", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                if (confirmedTasks.isNotEmpty() || currentSubject != null) {
+                    IconButton(onClick = { viewModel.resetAllTasks() }) { 
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = FocusRed) 
+                    }
+                }
+            }
+
+            LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(24.dp), contentPadding = PaddingValues(bottom = 100.dp)) {
+                item {
+                    SettingsSection(title = "과목 선택") {
+                        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            subjects.forEach { sub -> 
+                                SelectableButton(text = sub, isSelected = currentSubject == sub, onClick = { viewModel.currentSubject.value = sub }) 
+                            }
+                            AddButton(onClick = { showAddSubjectDialog = true })
+                        }
+                    }
+                }
+
+                if (currentSubject != null) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                            SettingsSection(title = "구분 선택") {
+                                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    categories.forEach { cat -> 
+                                        SelectableButton(text = cat, isSelected = currentCategory == cat, onClick = { viewModel.currentCategory.value = cat }) 
+                                    }
+                                    AddButton(onClick = { showAddCategoryDialog = true })
+                                }
+                            }
+                            SettingsSection(title = "숙제 시간") {
+                                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    (10L..60L step 10L).forEach { time -> 
+                                        SelectableButton(text = "${time}분", isSelected = currentTime == time, onClick = { viewModel.currentTime.value = time }) 
+                                    }
+                                    SelectableButton(text = "직접 입력", isSelected = currentTime !in (10L..60L step 10L), onClick = { showCustomTimeDialog = true })
+                                }
+                            }
+                            SettingsSection(title = "미리 알림") {
+                                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SelectableButton(text = "없음", isSelected = currentReminders.isEmpty(), onClick = { viewModel.currentReminders.value = emptySet() })
+                                    (5L..30L step 5L).forEach { min -> 
+                                        SelectableButton(text = "${min}분 전", isSelected = currentReminders.contains(min), onClick = { viewModel.toggleReminder(min) }) 
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (confirmedTasks.isNotEmpty() && currentSubject == null) {
+                    item {
+                        SettingsSection(title = "현재 선택된 과제 (클릭하여 수정)") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                confirmedTasks.forEach { task -> 
+                                    SelectedTaskItem(task, onClick = { viewModel.editTask(task) }) 
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Action Buttons at the bottom of the tab
+        if (currentSubject != null) {
+            Surface(color = BgPrimary, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(20.dp)) {
+                val isEditing by viewModel.isEditing.collectAsState()
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { if (isEditing) viewModel.cancelEdit() else viewModel.resetSelection() },
+                        modifier = Modifier.weight(1f).height(56.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
+                        border = ButtonDefaults.outlinedButtonBorder.copy(brush = androidx.compose.ui.graphics.SolidColor(TextSecondary))
+                    ) { Text("돌아가기", fontSize = 14.sp) }
+                    
+                    if (isEditing) {
+                        Button(
+                            onClick = { viewModel.deleteEditedTask() },
+                            modifier = Modifier.weight(1f).height(56.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = FocusRed)
+                        ) { Text("삭제", fontSize = 14.sp) }
+                    }
+                    
+                    Button(
+                        onClick = { viewModel.confirmCurrentTask() },
+                        modifier = Modifier.weight(1f).height(56.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+                    ) { Text("확인", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+        } else if (confirmedTasks.isNotEmpty()) {
+            Box(modifier = Modifier.align(Alignment.BottomCenter).padding(20.dp)) {
+                HcButton(
+                    text = "시작하기",
+                    onClick = { onStartTimer(confirmedTasks) }
+                )
+            }
+        }
+    }
+
+    if (showAddSubjectDialog) InputDialog(title = "과목 추가", onDismiss = { showAddSubjectDialog = false }, onConfirm = { viewModel.addSubject(it) })
+    if (showAddCategoryDialog) InputDialog(title = "구분 추가", onDismiss = { showAddCategoryDialog = false }, onConfirm = { viewModel.addCategory(it) })
+    if (showCustomTimeDialog) InputDialog(title = "시간 입력(분)", isNumber = true, onDismiss = { showCustomTimeDialog = false }, onConfirm = { viewModel.currentTime.value = it.toLongOrNull() ?: 25L })
+}
+
+@Composable
+fun ConcentrationTab(viewModel: SettingsViewModel) {
+    val records by viewModel.allRecords.collectAsState()
+    val gazeLoggingEnabled by viewModel.gazeLoggingEnabled.collectAsState()
+
+    // 1. 전체 데이터 지표 계산
+    val averageDepth = if (records.isEmpty()) 0 else records.map { it.score }.average().toInt()
+    val averageEndurance = if (records.isEmpty()) 0 else {
+        val totalFocused = records.sumOf { it.focusedSeconds }.toFloat()
+        val totalTime = totalFocused + records.sumOf { it.distractedSeconds }
+        if (totalTime > 0) ((totalFocused / totalTime) * 100).toInt() else 0
+    }
+
+    // 2. 오늘의 데이터 지표 계산
+    val todayStart = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+
+    val todayRecords = records.filter { it.timestamp >= todayStart }
+    val todayDepth = if (todayRecords.isEmpty()) 0 else todayRecords.map { it.score }.average().toInt()
+    val todayEndurance = if (todayRecords.isEmpty()) 0 else {
+        val todayFocused = todayRecords.sumOf { it.focusedSeconds }.toFloat()
+        val todayTotal = todayFocused + todayRecords.sumOf { it.distractedSeconds }
+        if (todayTotal > 0) ((todayFocused / todayTotal) * 100).toInt() else 0
+    }
+
+    // 3. 집중도 분석 필터 상태
+    var isAnalysisExpanded by remember { mutableStateOf(false) }
+    var mainFilter by remember { mutableStateOf("ALL") } // "ALL", "SUBJECT"
+    val subjects = remember(records) { records.map { it.subject }.distinct() }
+    var selectedSubject by remember { mutableStateOf<String?>(null) }
+    var periodUnit by remember { mutableStateOf("DAILY") } // "DAILY", "WEEKLY", "MONTHLY"
+
+    // 과목 필터링이 활성화되었을 때, 선택 과목이 비어있다면 첫 과목 기본 설정
+    LaunchedEffect(mainFilter, subjects) {
+        if (mainFilter == "SUBJECT" && selectedSubject == null && subjects.isNotEmpty()) {
+            selectedSubject = subjects.first()
+        }
+    }
+
+    val filteredRecords = remember(records, mainFilter, selectedSubject) {
+        if (mainFilter == "SUBJECT" && selectedSubject != null) {
+            records.filter { it.subject == selectedSubject }
+        } else {
+            records
+        }
+    }
+
+    // 4. 차트 포인트 계산
+    val chartPoints = remember(filteredRecords, periodUnit) {
+        when (periodUnit) {
+            "DAILY" -> {
+                (0..6).map { dayOffset ->
+                    val cal = Calendar.getInstance().apply {
+                        add(Calendar.DAY_OF_YEAR, -dayOffset)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val dayStart = cal.timeInMillis
+                    val dayEnd = cal.apply { add(Calendar.DAY_OF_YEAR, 1) }.timeInMillis
+
+                    val dayRecords = filteredRecords.filter { it.timestamp in dayStart until dayEnd }
+                    val avgScore = if (dayRecords.isEmpty()) 0f else dayRecords.map { it.score }.average().toFloat()
+
+                    val labelFormat = SimpleDateFormat("M/d", Locale.getDefault())
+                    ChartPoint(labelFormat.format(Date(dayStart)), avgScore)
+                }.reversed()
+            }
+            "WEEKLY" -> {
+                (0..3).map { weekOffset ->
+                    val calStart = Calendar.getInstance().apply {
+                        add(Calendar.WEEK_OF_YEAR, -weekOffset)
+                        set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val weekStart = calStart.timeInMillis
+                    val weekEnd = Calendar.getInstance().apply {
+                        timeInMillis = weekStart
+                        add(Calendar.WEEK_OF_YEAR, 1)
+                    }.timeInMillis
+
+                    val weekRecords = filteredRecords.filter { it.timestamp in weekStart until weekEnd }
+                    val avgScore = if (weekRecords.isEmpty()) 0f else weekRecords.map { it.score }.average().toFloat()
+
+                    val labelFormat = SimpleDateFormat("M/d", Locale.getDefault())
+                    ChartPoint("${labelFormat.format(Date(weekStart))}~", avgScore)
+                }.reversed()
+            }
+            else -> { // "MONTHLY"
+                (0..5).map { monthOffset ->
+                    val calStart = Calendar.getInstance().apply {
+                        add(Calendar.MONTH, -monthOffset)
+                        set(Calendar.DAY_OF_MONTH, 1)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val monthStart = calStart.timeInMillis
+                    val monthEnd = Calendar.getInstance().apply {
+                        timeInMillis = monthStart
+                        add(Calendar.MONTH, 1)
+                    }.timeInMillis
+
+                    val monthRecords = filteredRecords.filter { it.timestamp in monthStart until monthEnd }
+                    val avgScore = if (monthRecords.isEmpty()) 0f else monthRecords.map { it.score }.average().toFloat()
+
+                    val labelFormat = SimpleDateFormat("M월", Locale.getDefault())
+                    ChartPoint(labelFormat.format(Date(monthStart)), avgScore)
+                }.reversed()
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(bottom = 30.dp)
+    ) {
+        item {
+            Text("집중도 분석", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 20.dp))
+        }
+
+        // 설정 섹션
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("설정", color = TextSecondary, fontSize = 14.sp)
+                var concentrationEnabled by remember { mutableStateOf(true) }
+                
+
+                HcCard(modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        HcToggleRow(
+                            label = "집중도 분석 기능",
+                            checked = concentrationEnabled,
+                            onCheckedChange = { concentrationEnabled = it }
+                        )
+                        if (concentrationEnabled) {
+                            HcToggleRow(
+                                label = "실시간 피드백 (딴짓 알림)",
+                                checked = viewModel.realtimeFeedbackEnabled.value,
+                                onCheckedChange = { viewModel.realtimeFeedbackEnabled.value = it }
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
+                            HcToggleRow(
+                                label = "🛠️ [개발용] 로 데이터 & 영상 보존",
+                                checked = gazeLoggingEnabled,
+                                onCheckedChange = { viewModel.toggleGazeLogging(it) }
+                            )
+                            if (gazeLoggingEnabled) {
+                                val context = androidx.compose.ui.platform.LocalContext.current
+                                val savedFileCount = remember { 
+                                    mutableStateOf(com.study.clock.ml.GazeDataLogger.getSavedFiles(context).size) 
+                                }
+                                // 화면 복귀 시 파일 개수 갱신
+                                LaunchedEffect(Unit) {
+                                    savedFileCount.value = com.study.clock.ml.GazeDataLogger.getSavedFiles(context).size
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(
+                                    onClick = {
+                                        com.study.clock.ml.GazeDataLogger.shareAllFiles(context)
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AccentGreen,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(32.dp)
+                                ) {
+                                    Text("📤 로그 파일 내보내기 (${savedFileCount.value}개)", fontSize = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 요약 카드 (3차원 컨디션 지수 대시보드)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("컨디션 대시보드 (오늘)", color = TextSecondary, fontSize = 14.sp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // 착석 지속성 (Endurance) 카드
+                    HcCard(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("착석 지속성", color = TextSecondary, fontSize = 13.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                if (todayRecords.isEmpty()) "-" else "$todayEndurance%",
+                                color = TextPrimary,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val enduranceColor = when {
+                                todayEndurance >= 80 -> FocusGreen
+                                todayEndurance >= 60 -> FocusYellow
+                                else -> FocusRed
+                            }
+                            Text(
+                                text = "전체 평균: ${if (records.isEmpty()) "-" else "$averageEndurance%"}",
+                                color = TextSecondary.copy(alpha = 0.7f),
+                                fontSize = 11.sp
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Box(modifier = Modifier.size(12.dp).background(enduranceColor, CircleShape))
+                        }
+                    }
+
+                    // 인지 몰입도 (Depth) 카드
+                    HcCard(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("인지 몰입도", color = TextSecondary, fontSize = 13.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                if (todayRecords.isEmpty()) "-" else "$todayDepth 점",
+                                color = TextPrimary,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val depthColor = when {
+                                todayDepth >= 80 -> FocusGreen
+                                todayDepth >= 60 -> FocusYellow
+                                else -> FocusRed
+                            }
+                            Text(
+                                text = "전체 평균: ${if (records.isEmpty()) "-" else "$averageDepth 점"}",
+                                color = TextSecondary.copy(alpha = 0.7f),
+                                fontSize = 11.sp
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Box(modifier = Modifier.size(12.dp).background(depthColor, CircleShape))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 집중도 분석 섹션 (요약 밑에 꺾은선 차트)
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(BgCard, RoundedCornerShape(32.dp))
+                    .border(1.dp, BgCardElevated, RoundedCornerShape(32.dp))
+            ) {
+                // 아코디언 헤더
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { isAnalysisExpanded = !isAnalysisExpanded }
+                        .padding(20.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(AccentGreen, CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("집중도 분석 차트", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Icon(
+                        imageVector = if (isAnalysisExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Expand",
+                        tint = TextSecondary
+                    )
+                }
+
+                // 분석 콘텐츠 (확장형 애니메이션)
+                AnimatedVisibility(
+                    visible = isAnalysisExpanded,
+                    enter = expandVertically(),
+                    exit = shrinkVertically()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 24.dp)
+                    ) {
+                        // 필터 컨트롤 1: 전체 vs 과목별
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterTab(
+                                label = "전체",
+                                selected = mainFilter == "ALL",
+                                onClick = { mainFilter = "ALL" }
+                            )
+                            FilterTab(
+                                label = "과목별",
+                                selected = mainFilter == "SUBJECT",
+                                onClick = { mainFilter = "SUBJECT" }
+                            )
+                        }
+
+                        // 과목 선택 칩스 (과목별 필터링 때만 노출)
+                        if (mainFilter == "SUBJECT" && subjects.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                subjects.forEach { subject ->
+                                    SubjectChip(
+                                        name = subject,
+                                        selected = selectedSubject == subject,
+                                        onClick = { selectedSubject = subject }
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        // 필터 컨트롤 2: 일 vs 주 vs 월
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PeriodTab(
+                                label = "일",
+                                selected = periodUnit == "DAILY",
+                                onClick = { periodUnit = "DAILY" }
+                            )
+                            PeriodTab(
+                                label = "주",
+                                selected = periodUnit == "WEEKLY",
+                                onClick = { periodUnit = "WEEKLY" }
+                            )
+                            PeriodTab(
+                                label = "월",
+                                selected = periodUnit == "MONTHLY",
+                                onClick = { periodUnit = "MONTHLY" }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(24.dp))
+
+                        // 차트 영역
+                        ConcentrationChart(points = chartPoints)
+                    }
+                }
+            }
+        }
+
+        item {
+            Text("상세 기록", color = TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+
+        if (records.isEmpty()) {
+            item {
+                Box(modifier = Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                    Text("아직 저장된 기록이 없습니다.", color = TextSecondary, fontSize = 16.sp)
+                }
+            }
+        } else {
+            items(records) { record ->
+                RecordItem(record)
+            }
+        }
+    }
+}
+
+@Composable
+fun ConnectedTargetsCard(
+    isLoading: Boolean, 
+    connectionsConfig: List<com.study.clock.data.ConnectionConfig>, 
+    onSaveConfig: (com.study.clock.data.ConnectionConfig) -> Unit,
+    onRemoveConfig: (String) -> Unit
+) {
+    var editingChatId by remember { mutableStateOf<String?>(null) }
+    var newName by remember { mutableStateOf("") }
+
+    HcCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("연결된 대상", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            
+            when {
+                isLoading -> CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(24.dp))
+                connectionsConfig.isEmpty() -> Text("아직 연결된 대상이 없습니다.", color = TextSecondary)
+                else -> {
+                    Text("${connectionsConfig.size}개의 연결이 활성화되어 있습니다.", color = AccentGreen, fontWeight = FontWeight.Bold)
+                    connectionsConfig.forEach { config ->
+                        val name = config.name
+                        val chatId = config.chatId
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (editingChatId == chatId) {
+                                    TextField(
+                                        value = newName,
+                                        onValueChange = { newName = it },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true
+                                    )
+                                    IconButton(onClick = {
+                                        onSaveConfig(config.copy(name = newName))
+                                        editingChatId = null
+                                    }) {
+                                        Icon(Icons.Default.Check, contentDescription = "저장", tint = AccentGreen)
+                                    }
+                                } else {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("• $name", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                        if (config.isBlocked) {
+                                            Text("⚠️ 전송 불가 (상대방이 차단함)", color = FocusRed, fontSize = 12.sp)
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        editingChatId = chatId
+                                        newName = name
+                                    }) {
+                                        Icon(Icons.Default.Edit, contentDescription = "수정", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(onClick = {
+                                        onRemoveConfig(chatId)
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "삭제", tint = FocusRed, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            
+                            if (editingChatId != chatId && !config.isBlocked) {
+                                Row(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Switch(
+                                            checked = config.timerEnabled,
+                                            onCheckedChange = { onSaveConfig(config.copy(timerEnabled = it)) },
+                                            modifier = Modifier.scale(0.8f)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("타이머 공유", color = TextSecondary, fontSize = 12.sp)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Switch(
+                                            checked = config.focusEnabled,
+                                            onCheckedChange = { onSaveConfig(config.copy(focusEnabled = it)) },
+                                            modifier = Modifier.scale(0.8f)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("집중도 공유", color = TextSecondary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLink: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        // 이름 표시 추가
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(AccentBlue.copy(alpha = 0.1f), RoundedCornerShape(32.dp))
+                .border(1.dp, AccentBlue.copy(alpha = 0.3f), RoundedCornerShape(32.dp))
+                .padding(12.dp)
+        ) {
+            Text(
+                text = "👥 \"$pendingTargetName\" 님과 연결 대기 중",
+                color = AccentBlue,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        Text("아래 링크를 알림을 받을 사람에게 전송해 주세요.", color = TextPrimary)
+        Text("상대방이 링크를 누르고 [시작]을 터치해 수락하면 자동으로 연결됩니다.", color = TextSecondary, fontSize = 12.sp)
+        
+        Spacer(modifier = Modifier.height(4.dp))
+        
+        Text("페어링 코드: $pairingCode", color = AccentBlue, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        
+        // 1분 안내 메시지 박스 수정
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(BgCardElevated, RoundedCornerShape(32.dp))
+                .border(1.dp, TextSecondary.copy(alpha = 0.2f), RoundedCornerShape(32.dp))
+                .padding(12.dp)
+        ) {
+            Text(
+                text = "💡 안내: 코드(링크) 전송 후에는 알림을 받는 사람이 수락(시작)하면 1분 이내에 연결이 완료됩니다. 현재 수락 대기 중입니다...",
+                color = TextSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        
+        Button(
+            onClick = onSendLink,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("📲 링크 보내기")
+        }
+    }
+}
+
+@Composable
+fun ConnectedSuccessfully(onStartPairing: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("새로운 연결이 성공적으로 추가되었습니다!", color = AccentGreen, fontWeight = FontWeight.Bold)
+        Button(
+            onClick = onStartPairing,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("추가 연결 만들기")
+        }
+    }
+}
+
+@Composable
+fun ErrorInstructions(onStartPairing: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("연결에 실패했습니다. 다시 시도해주세요.", color = FocusRed, fontWeight = FontWeight.Bold)
+        Button(
+            onClick = onStartPairing,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("다시 시도")
+        }
+    }
+}
+
+@Composable
+fun TimeoutInstructions(onStartPairing: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("연결 시간이 초과되었습니다. 다시 시도해주세요.", color = FocusRed, fontWeight = FontWeight.Bold)
+        Button(
+            onClick = onStartPairing,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
+        ) {
+            Text("다시 시도")
+        }
+    }
+}
+
+@Composable
+fun DefaultInstructions(onStartPairing: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("텔레그램으로 과제 활동 알림을 공유할 수 있습니다.", color = TextSecondary, fontSize = 14.sp)
+        
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("공유받을 사람 이름 (예: 엄마, 아빠)", color = TextSecondary) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = AccentGreen,
+                unfocusedBorderColor = BgCardElevated,
+                focusedLabelColor = AccentGreen,
+                cursorColor = AccentGreen,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary
+            )
+        )
+        
+        Button(
+            onClick = { if (name.isNotBlank()) onStartPairing(name) },
+            enabled = name.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AccentGreen,
+                contentColor = BgPrimary,
+                disabledContainerColor = BgCardElevated,
+                disabledContentColor = TextSecondary
+            ),
+            shape = RoundedCornerShape(32.dp)
+        ) {
+            Text("🔗 연결 링크 생성", fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun NewConnectionCard(
+    isLoading: Boolean,
+    pairingStatus: PairingState,
+    pairingCode: String,
+    pendingTargetName: String,
+    onStartPairing: (String) -> Unit,
+    onSendLink: () -> Unit
+) {
+    HcCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("새로운 공유 추가", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            
+            if (isLoading && pairingStatus == PairingState.PENDING) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(36.dp))
+                }
+            } else {
+                when (pairingStatus) {
+                    PairingState.PENDING -> PendingInstructions(pairingCode, pendingTargetName, onSendLink)
+                    PairingState.CONNECTED -> ConnectedSuccessfully({ onStartPairing("") })
+                    PairingState.ERROR -> ErrorInstructions({ onStartPairing("") })
+                    PairingState.TIMEOUT -> TimeoutInstructions({ onStartPairing("") })
+                    else -> DefaultInstructions(onStartPairing)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ShareTab(viewModel: SettingsViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val connections by viewModel.connections.collectAsState()
+    val pairingStatus by viewModel.pairingStatus.collectAsState()
+    val pairingCode by viewModel.pairingCode.collectAsState()
+    val pendingTargetName by viewModel.pendingTargetName.collectAsState()
+    val isLoading by viewModel.isLoading.collectAsState()
+    val connectionsConfig by viewModel.connectionsConfig.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.fetchConnections()
+    }
+
+    // 서버의 연결 목록(connections)과 로컬 설정(connectionsConfig)을 동기화하여 UI에 표시
+    val displayConfigs = remember(connections, connectionsConfig) {
+        connections.map { chatId ->
+            connectionsConfig.find { it.chatId == chatId } ?: com.study.clock.data.ConnectionConfig(chatId = chatId, name = "이름 없음")
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Text("학습 결과 공유", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 20.dp))
+
+        ConnectedTargetsCard(
+            isLoading = isLoading, 
+            connectionsConfig = displayConfigs,
+            onSaveConfig = { config -> viewModel.saveConnectionConfig(config) },
+            onRemoveConfig = { chatId -> viewModel.removeConnectionConfig(chatId) }
+        )
+
+        Spacer(modifier = Modifier.height(20.dp))
+
+        NewConnectionCard(
+            isLoading = isLoading,
+            pairingStatus = pairingStatus,
+            pairingCode = pairingCode,
+            pendingTargetName = pendingTargetName,
+            onStartPairing = { name -> viewModel.startPairing(name) },
+            onSendLink = {
+                val link = viewModel.getPairingDeepLink()
+                val shareText = "📚 숙제시계 학습 결과를 공유받으시려면 아래 링크를 눌러주세요!\n$link"
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, shareText)
+                }
+                context.startActivity(android.content.Intent.createChooser(intent, "공유하기"))
+            }
+        )
+    }
+}
+
+
+@Composable
+private fun FilterTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .background(
+                color = if (selected) AccentGreen.copy(alpha = 0.15f) else Color.Transparent,
+                shape = RoundedCornerShape(32.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentGreen else BgCardElevated,
+                shape = RoundedCornerShape(32.dp)
+            )
+            .padding(vertical = 8.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentGreen else TextSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+private fun SubjectChip(name: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .background(
+                color = if (selected) AccentBlue.copy(alpha = 0.15f) else BgCardElevated,
+                shape = RoundedCornerShape(32.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentBlue else Color.Transparent,
+                shape = RoundedCornerShape(32.dp)
+            )
+            .padding(vertical = 6.dp, horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = name,
+            color = if (selected) AccentBlue else TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun PeriodTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .background(
+                color = if (selected) BgCardElevated else Color.Transparent,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) AccentGreen.copy(alpha = 0.5f) else Color.Transparent,
+                shape = RoundedCornerShape(16.dp)
+            )
+            .padding(vertical = 6.dp, horizontal = 16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentGreen else TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+private fun ConcentrationChart(points: List<ChartPoint>) {
+    val maxScore = 100f
+    
+    // 차트 애니메이션 효과를 위한 상태
+    var isStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(points) {
+        isStarted = false
+        kotlinx.coroutines.delay(100)
+        isStarted = true
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = if (isStarted) 1f else 0f,
+        animationSpec = tween(durationMillis = 800)
+    )
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = BgCardElevated),
+        shape = RoundedCornerShape(32.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+            ) {
+                val width = size.width
+                val height = size.height
+                val paddingLeft = 40f
+                val paddingBottom = 40f
+                val chartWidth = width - paddingLeft
+                val chartHeight = height - paddingBottom
+
+                // 격자 가로 가이드라인 그리기 (0점, 50점, 100점)
+                val linesY = listOf(0f, 0.5f, 1f)
+                linesY.forEach { ratio ->
+                    val y = chartHeight * (1f - ratio)
+                    // 점선 스타일 격자선 - 라이트 크림 오프화이트 배경에 맞는 부드러운 회색조
+                    drawLine(
+                        color = Color(0xFFE2DDD7),
+                        start = Offset(paddingLeft, y),
+                        end = Offset(width, y),
+                        strokeWidth = 1f
+                    )
+                    // Y축 텍스트 출력 - 에스프레소 차콜
+                    drawContext.canvas.nativeCanvas.drawText(
+                        "${(ratio * maxScore).toInt()}",
+                        10f,
+                        y + 8f,
+                        android.graphics.Paint().apply {
+                            color = android.graphics.Color.parseColor("#7A7067")
+                            textSize = 24f
+                            textAlign = android.graphics.Paint.Align.LEFT
+                        }
+                    )
+                }
+
+                if (points.isNotEmpty()) {
+                    val stepX = chartWidth / (points.size - 1).coerceAtLeast(1)
+                    val linePath = Path()
+                    val areaPath = Path()
+
+                    val coordinates = points.mapIndexed { index, point ->
+                        val x = paddingLeft + (index * stepX)
+                        val y = chartHeight - ((point.value / maxScore) * chartHeight * animatedProgress)
+                        Offset(x, y)
+                    }
+
+                    // 첫 좌표 설정
+                    linePath.moveTo(coordinates.first().x, coordinates.first().y)
+                    areaPath.moveTo(coordinates.first().x, chartHeight)
+                    areaPath.lineTo(coordinates.first().x, coordinates.first().y)
+
+                    // 좌표들 곡선 연결
+                    for (i in 1 until coordinates.size) {
+                        val prev = coordinates[i - 1]
+                        val curr = coordinates[i]
+                        val cpX1 = prev.x + (curr.x - prev.x) / 2f
+                        val cpY1 = prev.y
+                        val cpX2 = prev.x + (curr.x - prev.x) / 2f
+                        val cpY2 = curr.y
+
+                        linePath.cubicTo(cpX1, cpY1, cpX2, cpY2, curr.x, curr.y)
+                        areaPath.cubicTo(cpX1, cpY1, cpX2, cpY2, curr.x, curr.y)
+                    }
+
+                    areaPath.lineTo(coordinates.last().x, chartHeight)
+                    areaPath.close()
+
+                    // 그라데이션 영역 채우기
+                    drawPath(
+                        path = areaPath,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                AccentGreen.copy(alpha = 0.2f * animatedProgress),
+                                Color.Transparent
+                            )
+                        )
+                    )
+
+                    // 곡선(라인) 그리기
+                    drawPath(
+                        path = linePath,
+                        color = AccentGreen,
+                        style = Stroke(width = 5f, cap = StrokeCap.Round)
+                    )
+
+                    // 데이터 포인트 동그라미 서클 그리기
+                    coordinates.forEachIndexed { index, offset ->
+                        val value = points[index].value
+                        if (value > 0f) {
+                            // 바깥 네온 서클
+                            drawCircle(
+                                color = AccentGreen.copy(alpha = 0.25f),
+                                radius = 12f,
+                                center = offset
+                            )
+                            // 안쪽 단단한 서클
+                            drawCircle(
+                                color = AccentGreen,
+                                radius = 6f,
+                                center = offset
+                            )
+                            
+                            // 값 텍스트 - 화사한 2안에 부합하는 에스프레소 차콜 브라운
+                            drawContext.canvas.nativeCanvas.drawText(
+                                "${value.toInt()}",
+                                offset.x,
+                                offset.y - 20f,
+                                android.graphics.Paint().apply {
+                                    color = android.graphics.Color.parseColor("#2C2520")
+                                    textSize = 24f
+                                    textAlign = android.graphics.Paint.Align.CENTER
+                                    typeface = android.graphics.Typeface.DEFAULT_BOLD
+                                }
+                            )
+                        }
+                    }
+
+                    // X축 라벨(날짜/단위) 그리기 - 겹침 원천 방지 로직 적용
+                    val labelInterval = (points.size / 5).coerceAtLeast(1)
+                    points.forEachIndexed { index, point ->
+                        if (index % labelInterval == 0 || index == points.size - 1) {
+                            val x = paddingLeft + (index * stepX)
+                            drawContext.canvas.nativeCanvas.drawText(
+                                point.label,
+                                x,
+                                height - 10f,
+                                android.graphics.Paint().apply {
+                                    color = android.graphics.Color.parseColor("#7A7067")
+                                    textSize = 24f
+                                    textAlign = android.graphics.Paint.Align.CENTER
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

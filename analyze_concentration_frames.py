@@ -18,6 +18,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# 올라마 배치 처리 설정 (메모리 오버로드 방지)
+MAX_FRAMES_PER_BATCH = 30  # 한 번에 최대 30개 프레임만 처리
+
 
 def parse_json_log(json_file: str) -> List[Dict[str, Any]]:
     """
@@ -342,16 +345,30 @@ def collect_evaluations_for_changes(log_folder: str,
     evaluations = []
     total_changes = len(changes)
 
+    # 배치 크기 제한 (메모리 오버로드 방지)
+    if total_changes > MAX_FRAMES_PER_BATCH:
+        logger.warning(f"경고: {total_changes}개 변화점이 감지되었으나, 메모리 관리를 위해 처음 {MAX_FRAMES_PER_BATCH}개만 처리합니다.")
+        changes = changes[:MAX_FRAMES_PER_BATCH]
+        total_changes = len(changes)
+
     for idx, change in enumerate(changes, 1):
         frame_index = change.get("frame_index")
 
         # a. extract_frame_image로 프레임 이미지 경로 추출
         frame_path = extract_frame_image(video_dir, frame_index)
+        image_base64 = None
 
         # 프레임을 못 찾으면 에러 정보와 함께 계속 진행
         if not frame_path:
             ollama_eval = {"error": f"Frame image not found for index {frame_index}"}
         else:
+            # 이미지를 base64로 인코딩
+            try:
+                with open(frame_path, 'rb') as img_file:
+                    image_base64 = base64.b64encode(img_file.read()).decode('utf-8')
+            except Exception as e:
+                logger.warning(f"경고: 이미지 인코딩 실패 ({frame_index}): {e}")
+
             # b. evaluate_frame_with_ollama로 올라마 평가 수집
             ollama_eval = evaluate_frame_with_ollama(frame_path)
             if ollama_eval is None:
@@ -370,6 +387,7 @@ def collect_evaluations_for_changes(log_folder: str,
             "state": change.get("state"),
             "change_type": change.get("change_type"),
             "frame_path": frame_path if frame_path else "NOT_FOUND",
+            "image_base64": image_base64,
             "ollama_eval": ollama_eval
         }
         evaluations.append(eval_record)
@@ -577,6 +595,16 @@ def generate_basic_html_report(evaluations: List[Dict[str, Any]]) -> str:
                         <value>{'점수 변화' if change_type == 'score' else '상태 변화'}</value>
                     </div>
                 </div>
+                <div style="margin-bottom: 20px; text-align: center;">"""
+
+        image_base64 = eval_rec.get("image_base64")
+        if image_base64:
+            html += f"""<img src="data:image/jpeg;base64,{image_base64}" style="max-width: 100%; max-height: 400px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);" />"""
+        else:
+            html += """<div style="padding: 40px; background: #f0f0f0; border-radius: 8px; color: #999;">이미지를 사용할 수 없습니다</div>"""
+
+        html += """
+                </div>
                 <div class="frame-details">
                     <div class="detail-group">
                         <h3>점수</h3>
@@ -646,28 +674,17 @@ def generate_basic_html_report(evaluations: List[Dict[str, Any]]) -> str:
 
 def generate_html_report_with_ollama(folder_path: str, evaluations: List[Dict[str, Any]]) -> str:
     """
-    올라마를 통해 마크다운 형식으로 변환한 평가 데이터를 HTML로 만들기
+    평가 데이터를 HTML 리포트로 생성 (이미지 포함)
 
     Args:
         folder_path: 폴더 경로 (로깅/참고용)
         evaluations: collect_evaluations_for_changes에서 반환한 평가 데이터 리스트
 
     Returns:
-        HTML 문자열 (올라마 실패 시 기본 HTML)
+        HTML 문자열 (이미지 포함)
     """
-    # Step 1: 평가 데이터를 마크다운 형식으로 변환
-    markdown_content = _evaluations_to_markdown(evaluations)
-
-    # Step 2: 올라마에게 마크다운을 HTML로 변환 요청
-    try:
-        html = _convert_markdown_to_html_with_ollama(markdown_content)
-        if html:
-            return html
-    except Exception as e:
-        logger.error(f"올라마 HTML 변환 실패: {e}")
-
-    # Step 3: 올라마 실패 시 기본 HTML로 fallback
-    logger.info("기본 HTML 리포트로 전환합니다.")
+    # 이미지를 포함한 전문적인 HTML 리포트 생성
+    # (올라마 서버 부하를 고려하여 직접 HTML 생성)
     return generate_basic_html_report(evaluations)
 
 

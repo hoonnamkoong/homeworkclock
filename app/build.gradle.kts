@@ -2,14 +2,15 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("kotlin-kapt")
+    id("com.google.gms.google-services")
 }
 
 android {
-    namespace = "com.homework.clock"
+    namespace = "com.study.clock"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.homework.clock"
+        applicationId = "com.study.clock"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
@@ -61,6 +62,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.navigation:navigation-compose:2.7.7")
     implementation("androidx.datastore:datastore-preferences:1.0.0")
+    
+    // Firebase & Auth
+    implementation(platform("com.google.firebase:firebase-bom:33.0.0"))
+    implementation("com.google.firebase:firebase-auth-ktx")
+    implementation("com.google.android.gms:play-services-auth:21.1.1")
     
     // Retrofit
     implementation("com.squareup.retrofit2:retrofit:2.9.0")

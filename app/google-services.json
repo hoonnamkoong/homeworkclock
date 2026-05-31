@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "939475134196",
+    "project_id": "studyclock-6309b",
+    "storage_bucket": "studyclock-6309b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:939475134196:android:9af9c492aac93fd730e0a1",
+        "android_client_info": {
+          "package_name": "com.study.clock"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "939475134196-hfp9s9d0gnb5vrlc5kkqja0qpqh62dk5.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.study.clock",
+            "certificate_hash": "f5d031aa58383cac05b1ab957090fa234d51f566"
+          }
+        },
+        {
+          "client_id": "939475134196-l570gu06vbdb25eg2mlsl0tf933bn890.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAIRJIFph6kNHxqQ_FCkrO4BxtTvWn67qg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "939475134196-l570gu06vbdb25eg2mlsl0tf933bn890.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

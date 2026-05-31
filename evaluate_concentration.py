@@ -360,19 +360,23 @@ class GazeAnalyzer:
 # ---------------------------------------------------------
 GAZE_STATE_SCORE = {
     "FOCUSED": 100,
-    "THINKING": 75,
-    "DISTRACTED": 40,
-    "SPACING_OUT": 15,
-    "ABSENT": 0,
-    "CALIBRATING": 50,
-    "DROWSY": 10,
-    "ERROR": 50
+    "ACTIVE_NOTE_TAKING": 100,
+    "THINKING": 100,
+    "BALANCED_ADJUSTING": 85,
+    "MAINTAINING": 70,
+    "CALIBRATING": 70,
+    "ERROR": 70,
+    "DISTRACTED": 30,
+    "DROWSY": 20,
+    "FALLING_ASLEEP": 10,
+    "SPACING_OUT": 70,
+    "ABSENT": 0
 }
 
 class ConcentrationManager:
     def __init__(self):
         self.gaze_analyzer = GazeAnalyzer()
-        self.score_history = deque(maxlen=1000)
+        self.score_history = deque(maxlen=300)
 
     def process_result(self, landmarks, is_hand_detected, objects, now):
         gaze_result = self.gaze_analyzer.analyze(landmarks, now)

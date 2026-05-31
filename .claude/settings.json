@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(Get-ChildItem \"C:\\\\Users\\\\Hoon_DT\\\\Downloads\\\\새 폴더\" -Directory)",
+      "Bash(Select-Object Name)",
+      "Read(//c/Users/Hoon_DT/Downloads/**)",
+      "PowerShell(ollama list)",
+      "Bash(Get-ChildItem -Path \"c:\\\\Users\\\\Hoon_DT\\\\gemini\\\\homework-clock\" -Recurse)",
+      "Bash(Select-Object -First 30)",
+      "Bash(python -m pytest tests/test_frame_analysis.py -v)"
+    ]
+  }
+}
