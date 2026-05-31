@@ -2,9 +2,21 @@ import os
 import base64
 import requests
 import json
+import logging
 from typing import List, Dict, Any, Set, Optional
 from pathlib import Path
 from datetime import datetime
+
+# Step 1: 로깅 설정 추가
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler('frame_analysis.log'),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger(__name__)
 
 
 def parse_json_log(json_file: str) -> List[Dict[str, Any]]:
@@ -41,9 +53,9 @@ def parse_json_log(json_file: str) -> List[Dict[str, Any]]:
                     # JSON 파싱 오류는 무시하고 계속
                     continue
     except FileNotFoundError:
-        print(f"오류: 파일을 찾을 수 없습니다: {json_file}")
+        logger.error(f"오류: 파일을 찾을 수 없습니다: {json_file}")
     except Exception as e:
-        print(f"오류: 파일 읽기 실패: {e}")
+        logger.error(f"오류: 파일 읽기 실패: {e}")
 
     return frames
 
@@ -192,12 +204,14 @@ def extract_frame_image(video_dir: str, frame_index: int):
     return None
 
 
-def evaluate_frame_with_ollama(frame_path: str) -> Dict[str, Any]:
+def evaluate_frame_with_ollama(frame_path: str, max_retries: int = 2) -> Dict[str, Any]:
     """
     올라마 qwen3-vl 모델로 프레임 이미지 정성평가
+    타임아웃 및 재시도 로직 포함
 
     Args:
         frame_path: 프레임 이미지 파일 경로
+        max_retries: 최대 재시도 횟수 (기본값: 2)
 
     Returns:
         {
@@ -209,18 +223,23 @@ def evaluate_frame_with_ollama(frame_path: str) -> Dict[str, Any]:
     """
     # 1. 파일 존재 확인
     if not os.path.exists(frame_path):
-        print(f"오류: 파일을 찾을 수 없습니다: {frame_path}")
+        logger.error(f"오류: 파일을 찾을 수 없습니다: {frame_path}")
         return None
 
+    # 2. 이미지를 base64로 변환
     try:
-        # 2. 이미지를 base64로 변환
         with open(frame_path, "rb") as f:
             image_data = f.read()
         base64_image = base64.b64encode(image_data).decode("utf-8")
+    except FileNotFoundError:
+        logger.error(f"오류: 파일을 열 수 없습니다: {frame_path}")
+        return None
 
-        # 3. 올라마 API 호출
-        api_url = "http://localhost:11434/api/generate"
-        prompt = """이 이미지에서 다음을 평가해주세요:
+    # 3. 재시도 로직 포함 올라마 API 호출
+    for attempt in range(max_retries):
+        try:
+            api_url = "http://localhost:11434/api/generate"
+            prompt = """이 이미지에서 다음을 평가해주세요:
 1. 집중도 (1-10점, 10=완전 집중)
 2. 상태 (집중/산만/졸음/멍때림/기타)
 3. 간단한 코멘트 (시선/자세/표정 등 관찰)
@@ -232,48 +251,55 @@ JSON 형식으로 응답:
     "comment": "코멘트"
 }"""
 
-        payload = {
-            "model": "qwen3-vl:8b-instruct-q8_0",
-            "prompt": prompt,
-            "images": [base64_image],
-            "stream": False
-        }
+            payload = {
+                "model": "qwen3-vl:8b-instruct-q8_0",
+                "prompt": prompt,
+                "images": [base64_image],
+                "stream": False
+            }
 
-        response = requests.post(api_url, json=payload, timeout=60)
-        response.raise_for_status()
+            response = requests.post(api_url, json=payload, timeout=60)
+            response.raise_for_status()
 
-        response_data = response.json()
-        response_text = response_data.get("response", "")
+            response_data = response.json()
+            response_text = response_data.get("response", "")
 
-        # 4. 응답에서 JSON 부분 추출
-        json_start = response_text.find("{")
-        json_end = response_text.rfind("}") + 1
+            # 4. 응답에서 JSON 부분 추출
+            json_start = response_text.find("{")
+            json_end = response_text.rfind("}") + 1
 
-        if json_start == -1 or json_end == 0:
-            print(f"오류: 응답에서 JSON을 찾을 수 없습니다: {response_text}")
+            if json_start == -1 or json_end == 0:
+                logger.error(f"오류: 응답에서 JSON을 찾을 수 없습니다: {response_text}")
+                return None
+
+            json_str = response_text[json_start:json_end]
+
+            # 5. JSON 파싱 후 반환
+            result = json.loads(json_str)
+            return result
+
+        except requests.exceptions.ConnectionError as e:
+            logger.warning(f"연결 오류 (시도 {attempt + 1}/{max_retries}): {e}")
+            if attempt < max_retries - 1:
+                logger.info(f"재시도 중... ({attempt + 1}/{max_retries})")
+                continue
+            else:
+                logger.error(f"올라마 서버에 연결할 수 없습니다. (http://localhost:11434)")
+                return None
+        except requests.exceptions.Timeout as e:
+            logger.warning(f"타임아웃 오류 (시도 {attempt + 1}/{max_retries}): {e}")
+            if attempt < max_retries - 1:
+                logger.info(f"재시도 중... ({attempt + 1}/{max_retries})")
+                continue
+            else:
+                logger.error(f"올라마 서버 요청이 시간 초과되었습니다.")
+                return None
+        except json.JSONDecodeError as e:
+            logger.error(f"오류: JSON 파싱 실패: {e}")
             return None
-
-        json_str = response_text[json_start:json_end]
-
-        # 5. JSON 파싱 후 반환
-        result = json.loads(json_str)
-        return result
-
-    except FileNotFoundError:
-        print(f"오류: 파일을 열 수 없습니다: {frame_path}")
-        return None
-    except requests.exceptions.ConnectionError:
-        print("오류: 올라마 서버에 연결할 수 없습니다. (http://localhost:11434)")
-        return None
-    except requests.exceptions.Timeout:
-        print("오류: 올라마 서버 요청이 시간 초과되었습니다.")
-        return None
-    except json.JSONDecodeError as e:
-        print(f"오류: JSON 파싱 실패: {e}")
-        return None
-    except Exception as e:
-        print(f"오류: 예상치 못한 오류 발생: {e}")
-        return None
+        except Exception as e:
+            logger.error(f"오류: 예상치 못한 오류 발생: {e}")
+            return None
 
 
 def collect_evaluations_for_changes(log_folder: str,
@@ -303,13 +329,13 @@ def collect_evaluations_for_changes(log_folder: str,
     # 1. parse_json_log로 프레임 데이터 파싱
     frame_data = parse_json_log(json_file)
     if not frame_data:
-        print(f"오류: 파싱된 프레임 데이터가 없습니다: {json_file}")
+        logger.error(f"오류: 파싱된 프레임 데이터가 없습니다: {json_file}")
         return []
 
     # 2. detect_change_points로 변화점 감지
     changes = detect_change_points(frame_data)
     if not changes:
-        print("정보: 감지된 변화점이 없습니다.")
+        logger.info("정보: 감지된 변화점이 없습니다.")
         return []
 
     # 3. 변화점 각각에 대해 올라마 평가 수집
@@ -352,7 +378,7 @@ def collect_evaluations_for_changes(log_folder: str,
         change_desc = f"{change.get('prev_state')} → {change.get('state')}" \
             if change.get("change_type") == "state" \
             else f"SCORE {change.get('prev_score')} → {change.get('score')}"
-        print(f"[{idx}/{total_changes}] Frame {frame_index} ({timestamp}): {change_desc}")
+        logger.info(f"[{idx}/{total_changes}] Frame {frame_index} ({timestamp}): {change_desc}")
 
     # 4. 모든 평가 레코드를 리스트로 반환
     return evaluations
@@ -638,10 +664,10 @@ def generate_html_report_with_ollama(folder_path: str, evaluations: List[Dict[st
         if html:
             return html
     except Exception as e:
-        print(f"올라마 HTML 변환 실패: {e}")
+        logger.error(f"올라마 HTML 변환 실패: {e}")
 
     # Step 3: 올라마 실패 시 기본 HTML로 fallback
-    print("기본 HTML 리포트로 전환합니다.")
+    logger.info("기본 HTML 리포트로 전환합니다.")
     return generate_basic_html_report(evaluations)
 
 
@@ -763,20 +789,20 @@ CSS를 포함하여 완전한 HTML 문서를 만들어주세요.
         html_end = response_text.rfind("</html>") + len("</html>")
 
         if html_start == -1 or html_end <= html_start:
-            print("올라마 응답에서 HTML을 찾을 수 없습니다.")
+            logger.error("올라마 응답에서 HTML을 찾을 수 없습니다.")
             return None
 
         html = response_text[html_start:html_end]
         return html if html else None
 
     except requests.exceptions.ConnectionError:
-        print("올라마 서버에 연결할 수 없습니다. (http://localhost:11434)")
+        logger.error("올라마 서버에 연결할 수 없습니다. (http://localhost:11434)")
         return None
     except requests.exceptions.Timeout:
-        print("올라마 서버 요청이 시간 초과되었습니다.")
+        logger.error("올라마 서버 요청이 시간 초과되었습니다.")
         return None
     except Exception as e:
-        print(f"올라마 HTML 변환 중 오류: {e}")
+        logger.error(f"올라마 HTML 변환 중 오류: {e}")
         return None
 
 
@@ -784,17 +810,20 @@ def process_all_logs(base_dir: str, output_dir: str = None) -> None:
     """
     base_dir의 모든 gaze_log_* 폴더를 자동으로 분석
     HTML 리포트는 output_dir에 저장 (기본값: base_dir/reports)
+    진행 상황은 progress.json에 저장되어 중단 후 재실행 시 건너뛸 수 있음
 
     처리 순서:
     1. 출력 디렉토리 생성 (없으면)
-    2. base_dir에서 gaze_log_*로 시작하는 모든 디렉토리 찾기
-    3. 각 폴더에 대해:
+    2. 기존 진행 상황 로드 (progress.json)
+    3. base_dir에서 gaze_log_*로 시작하는 모든 디렉토리 찾기
+    4. 각 폴더에 대해:
        a. JSON 파일 찾기 (*.json)
        b. 비디오 디렉토리 찾기 (video_sequence_*)
        c. collect_evaluations_for_changes로 평가 수집
        d. generate_html_report_with_ollama로 HTML 생성
        e. output_dir에 {log_folder}_report.html로 저장
-    4. 진행 상황 출력 (예: "[1/10] gaze_log_20260522_160420 분석 중...")
+       f. 진행 상황을 progress.json에 저장
+    5. 진행 상황 출력 (예: "[1/10] gaze_log_20260522_160420 분석 중...")
 
     Args:
         base_dir: 분석할 로그 폴더들이 있는 기본 디렉토리
@@ -805,9 +834,21 @@ def process_all_logs(base_dir: str, output_dir: str = None) -> None:
         output_dir = os.path.join(base_dir, "reports")
 
     os.makedirs(output_dir, exist_ok=True)
-    print(f"리포트 출력 디렉토리: {output_dir}\n")
+    logger.info(f"리포트 출력 디렉토리: {output_dir}")
 
-    # Step 2: gaze_log_*로 시작하는 모든 디렉토리 찾기
+    # Step 2: 기존 진행 상황 로드
+    progress_file = os.path.join(output_dir, "progress.json")
+    progress = {}
+
+    if os.path.exists(progress_file):
+        try:
+            with open(progress_file, 'r', encoding='utf-8') as f:
+                progress = json.load(f)
+            logger.info(f"기존 진행 상황 로드: {len(progress)}개 폴더 완료됨")
+        except Exception as e:
+            logger.warning(f"진행 상황 파일 읽기 실패: {e}")
+
+    # Step 3: gaze_log_*로 시작하는 모든 디렉토리 찾기
     log_folders = []
     try:
         for item in os.listdir(base_dir):
@@ -815,79 +856,93 @@ def process_all_logs(base_dir: str, output_dir: str = None) -> None:
             if os.path.isdir(item_path) and item.startswith("gaze_log_"):
                 log_folders.append(item_path)
     except Exception as e:
-        print(f"오류: base_dir 읽기 실패: {e}")
+        logger.error(f"오류: base_dir 읽기 실패: {e}")
         return
 
     if not log_folders:
-        print(f"경고: {base_dir}에서 gaze_log_*로 시작하는 디렉토리를 찾을 수 없습니다.")
+        logger.warning(f"경고: {base_dir}에서 gaze_log_*로 시작하는 디렉토리를 찾을 수 없습니다.")
         return
 
     log_folders.sort()
-    print(f"발견된 로그 폴더: {len(log_folders)}개\n")
+    logger.info(f"발견된 로그 폴더: {len(log_folders)}개")
 
-    # Step 3: 각 폴더 분석
+    # Step 4: 각 폴더 분석
     successful = 0
     failed = 0
+    skipped = 0
 
     for idx, log_folder in enumerate(log_folders, 1):
         folder_name = os.path.basename(log_folder)
-        print(f"[{idx}/{len(log_folders)}] {folder_name} 분석 중...")
+
+        # 이미 완료된 폴더는 스킵
+        if folder_name in progress and progress[folder_name] == "completed":
+            logger.info(f"[{idx}/{len(log_folders)}] {folder_name} (이미 완료됨, 스킵)")
+            skipped += 1
+            continue
+
+        logger.info(f"[{idx}/{len(log_folders)}] {folder_name} 분석 중...")
 
         try:
-            # Step 3a: JSON 파일 찾기
+            # Step 4a: JSON 파일 찾기
             json_files = [f for f in os.listdir(log_folder) if f.endswith('.json')]
             if not json_files:
-                print(f"  경고: JSON 파일을 찾을 수 없습니다.")
+                logger.warning(f"  경고: JSON 파일을 찾을 수 없습니다.")
                 failed += 1
                 continue
 
             json_file = os.path.join(log_folder, json_files[0])
 
-            # Step 3b: 비디오 디렉토리 찾기
+            # Step 4b: 비디오 디렉토리 찾기
             video_dirs = [d for d in os.listdir(log_folder)
                          if os.path.isdir(os.path.join(log_folder, d))
                          and d.startswith("video_sequence_")]
 
             if not video_dirs:
-                print(f"  경고: video_sequence_*로 시작하는 디렉토리를 찾을 수 없습니다.")
+                logger.warning(f"  경고: video_sequence_*로 시작하는 디렉토리를 찾을 수 없습니다.")
                 failed += 1
                 continue
 
             video_dir = os.path.join(log_folder, video_dirs[0])
 
-            # Step 3c: 평가 수집
+            # Step 4c: 평가 수집
             evaluations = collect_evaluations_for_changes(log_folder, json_file, video_dir)
 
             if not evaluations:
-                print(f"  경고: 평가 데이터를 수집할 수 없습니다.")
+                logger.warning(f"  경고: 평가 데이터를 수집할 수 없습니다.")
                 failed += 1
                 continue
 
-            # Step 3d: HTML 리포트 생성
+            # Step 4d: HTML 리포트 생성
             html_report = generate_html_report_with_ollama(log_folder, evaluations)
 
-            # Step 3e: 리포트 저장
+            # Step 4e: 리포트 저장
             report_filename = f"{folder_name}_report.html"
             report_path = os.path.join(output_dir, report_filename)
 
             with open(report_path, 'w', encoding='utf-8') as f:
                 f.write(html_report)
 
-            print(f"  완료: {report_filename}\n")
+            # Step 4f: 진행 상황을 progress.json에 저장
+            progress[folder_name] = "completed"
+            with open(progress_file, 'w', encoding='utf-8') as f:
+                json.dump(progress, f, indent=2, ensure_ascii=False)
+
+            logger.info(f"  완료: {report_filename}")
             successful += 1
 
         except Exception as e:
-            print(f"  오류: {e}\n")
+            logger.error(f"  오류: {e}")
             failed += 1
             continue
 
     # 최종 결과 출력
-    print(f"\n{'=' * 50}")
-    print(f"처리 완료:")
-    print(f"  성공: {successful}개")
-    print(f"  실패: {failed}개")
-    print(f"  리포트 위치: {output_dir}")
-    print(f"{'=' * 50}")
+    logger.info(f"{'=' * 50}")
+    logger.info(f"처리 완료:")
+    logger.info(f"  성공: {successful}개")
+    logger.info(f"  실패: {failed}개")
+    logger.info(f"  스킵: {skipped}개")
+    logger.info(f"  리포트 위치: {output_dir}")
+    logger.info(f"{'=' * 50}")
 
 
 if __name__ == "__main__":

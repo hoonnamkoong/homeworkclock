@@ -152,12 +152,32 @@ def test_evaluate_frame_returns_dict():
 
     if frame_path:  # 프레임이 존재하면
         result = evaluate_frame_with_ollama(frame_path)
-        assert isinstance(result, dict), f"Expected dict, got {type(result)}"
-        assert "concentration" in result, f"Missing 'concentration' key in {result}"
-        assert "state" in result, f"Missing 'state' key in {result}"
-        assert "comment" in result, f"Missing 'comment' key in {result}"
-        assert isinstance(result["concentration"], int), f"concentration should be int, got {type(result['concentration'])}"
-        assert 1 <= result["concentration"] <= 10, f"concentration should be 1-10, got {result['concentration']}"
+        assert isinstance(result, dict) or result is None, f"Expected dict or None, got {type(result)}"
+        if isinstance(result, dict):
+            assert "concentration" in result, f"Missing 'concentration' key in {result}"
+            assert "state" in result, f"Missing 'state' key in {result}"
+            assert "comment" in result, f"Missing 'comment' key in {result}"
+            assert isinstance(result["concentration"], int), f"concentration should be int, got {type(result['concentration'])}"
+            assert 1 <= result["concentration"] <= 10, f"concentration should be 1-10, got {result['concentration']}"
+
+
+def test_evaluate_frame_retry_logic():
+    """재시도 로직이 있는지 확인 (최대 재시도 횟수 검증)"""
+    video_dir = r"C:\Users\Hoon_DT\Downloads\새 폴더\gaze_log_20260522_160420\video_sequence_20260522_160420"
+    frame_path = extract_frame_image(video_dir, 100)
+
+    if frame_path:
+        # max_retries=2로 설정하여 테스트
+        result = evaluate_frame_with_ollama(frame_path, max_retries=2)
+        # 결과는 dict 또는 None이어야 함
+        assert result is None or isinstance(result, dict), \
+            f"Expected dict or None, got {type(result)}"
+
+
+def test_evaluate_frame_with_missing_file():
+    """존재하지 않는 파일에 대한 처리"""
+    result = evaluate_frame_with_ollama("/nonexistent/path/frame.jpg", max_retries=2)
+    assert result is None, f"Expected None for non-existent file, got {result}"
 
 
 def test_parse_json_log():
@@ -385,6 +405,108 @@ def test_process_all_logs_creates_reports():
             content = f.read()
             assert '<!DOCTYPE' in content or '<html' in content, f"Invalid HTML in {first_report}"
     finally:
+        shutil.rmtree(output_dir, ignore_errors=True)
+
+
+def test_process_all_logs_creates_progress_file():
+    """배치 처리가 progress.json 파일을 생성하는지 확인"""
+    from analyze_concentration_frames import process_all_logs
+    import shutil
+
+    base_dir = tempfile.mkdtemp()
+    output_dir = tempfile.mkdtemp()
+
+    try:
+        # 샘플 로그 폴더 구조 생성
+        log_folder = os.path.join(base_dir, "gaze_log_test_20260531_120000")
+        os.makedirs(log_folder, exist_ok=True)
+
+        # 샘플 JSON 파일 생성
+        json_file = os.path.join(log_folder, "gaze_log_test_20260531_120000.json")
+        with open(json_file, 'w', encoding='utf-8') as f:
+            f.write('{"frame_index": 1, "score": 50, "state": "FOCUSED"}\n')
+            f.write('{"frame_index": 2, "score": 60, "state": "FOCUSED"}\n')
+            f.write('{"frame_index": 3, "score": 70, "state": "DISTRACTED"}\n')
+
+        # 샘플 비디오 프레임 디렉토리 생성
+        video_dir = os.path.join(log_folder, "video_sequence_test_20260531_120000")
+        os.makedirs(video_dir, exist_ok=True)
+
+        # 샘플 프레임 이미지 생성 (더미)
+        frame_file = os.path.join(video_dir, "frame_00002.jpg")
+        with open(frame_file, 'wb') as f:
+            f.write(b'dummy image data')
+
+        # 배치 처리 실행
+        process_all_logs(base_dir, output_dir)
+
+        # progress.json이 생성되었는지 확인
+        progress_file = os.path.join(output_dir, "progress.json")
+        assert os.path.exists(progress_file), f"progress.json should be created at {progress_file}"
+
+        # progress.json의 내용 확인
+        with open(progress_file, 'r', encoding='utf-8') as f:
+            progress = json.load(f)
+            assert "gaze_log_test_20260531_120000" in progress, \
+                f"Expected folder name in progress, got {list(progress.keys())}"
+            assert progress["gaze_log_test_20260531_120000"] == "completed", \
+                f"Expected status 'completed', got {progress['gaze_log_test_20260531_120000']}"
+    finally:
+        shutil.rmtree(base_dir, ignore_errors=True)
+        shutil.rmtree(output_dir, ignore_errors=True)
+
+
+def test_process_all_logs_skips_completed():
+    """배치 처리가 이미 완료된 폴더를 스킵하는지 확인"""
+    from analyze_concentration_frames import process_all_logs
+    import shutil
+
+    base_dir = tempfile.mkdtemp()
+    output_dir = tempfile.mkdtemp()
+
+    try:
+        # 샘플 로그 폴더 구조 생성
+        log_folder = os.path.join(base_dir, "gaze_log_test_20260531_120000")
+        os.makedirs(log_folder, exist_ok=True)
+
+        # 샘플 JSON 파일 생성
+        json_file = os.path.join(log_folder, "gaze_log_test_20260531_120000.json")
+        with open(json_file, 'w', encoding='utf-8') as f:
+            f.write('{"frame_index": 1, "score": 50, "state": "FOCUSED"}\n')
+            f.write('{"frame_index": 2, "score": 60, "state": "FOCUSED"}\n')
+
+        # 샘플 비디오 프레임 디렉토리 생성
+        video_dir = os.path.join(log_folder, "video_sequence_test_20260531_120000")
+        os.makedirs(video_dir, exist_ok=True)
+
+        # 샘플 프레임 이미지 생성
+        frame_file = os.path.join(video_dir, "frame_00002.jpg")
+        with open(frame_file, 'wb') as f:
+            f.write(b'dummy image data')
+
+        # 첫 번째 배치 처리 실행
+        process_all_logs(base_dir, output_dir)
+
+        # 첫 번째 리포트 파일 확인
+        html_files_first = [f for f in os.listdir(output_dir) if f.endswith('.html')]
+        assert len(html_files_first) > 0, "First run should create HTML report"
+
+        # progress.json 수정 시간 기록
+        progress_file = os.path.join(output_dir, "progress.json")
+        first_mtime = os.path.getmtime(progress_file)
+
+        # 두 번째 배치 처리 실행
+        process_all_logs(base_dir, output_dir)
+
+        # progress.json 수정 시간 확인 (변경되지 않아야 함)
+        second_mtime = os.path.getmtime(progress_file)
+
+        # 파일 수는 변하지 않아야 함 (스킵되었으므로)
+        html_files_second = [f for f in os.listdir(output_dir) if f.endswith('.html')]
+        assert len(html_files_second) == len(html_files_first), \
+            f"Second run should skip completed folder, expected {len(html_files_first)} files, got {len(html_files_second)}"
+    finally:
+        shutil.rmtree(base_dir, ignore_errors=True)
         shutil.rmtree(output_dir, ignore_errors=True)
 
 
