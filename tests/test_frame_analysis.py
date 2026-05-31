@@ -4,7 +4,7 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from analyze_concentration_frames import detect_change_points
+from analyze_concentration_frames import detect_change_points, extract_frame_image
 
 
 def test_detect_score_change():
@@ -96,6 +96,52 @@ def test_multiple_changes():
     assert len(changes) >= 3, f"Expected at least 3 changes, got {len(changes)}"
 
 
+def test_extract_frame_image_not_exists():
+    """프레임 이미지 없으면 None 반환"""
+    result = extract_frame_image("nonexistent_dir", 999999)
+    assert result is None, f"Expected None for non-existent directory, got {result}"
+
+
+def test_extract_frame_image_exists():
+    """프레임 이미지 파일이 있으면 경로 반환"""
+    # 임시 디렉토리 생성
+    with tempfile.TemporaryDirectory() as temp_dir:
+        # frame_00010.jpg 파일 생성
+        frame_path = os.path.join(temp_dir, "frame_00010.jpg")
+        with open(frame_path, "w") as f:
+            f.write("dummy")
+
+        # 함수 호출
+        result = extract_frame_image(temp_dir, 10)
+        assert result is not None, f"Expected frame path, got None"
+        assert os.path.exists(result), f"Frame path does not exist: {result}"
+        assert result == frame_path, f"Expected {frame_path}, got {result}"
+
+
+def test_extract_frame_image_zero_padded():
+    """5자리 0-패딩 형식 확인"""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        # 다양한 프레임 인덱스로 테스트
+        test_cases = [
+            (0, "frame_00000.jpg"),
+            (1, "frame_00001.jpg"),
+            (10, "frame_00010.jpg"),
+            (100, "frame_00100.jpg"),
+            (1000, "frame_01000.jpg"),
+            (99999, "frame_99999.jpg"),
+        ]
+
+        for frame_index, expected_filename in test_cases:
+            frame_path = os.path.join(temp_dir, expected_filename)
+            with open(frame_path, "w") as f:
+                f.write("dummy")
+
+            result = extract_frame_image(temp_dir, frame_index)
+            assert result is not None, f"Expected frame path for index {frame_index}, got None"
+            assert os.path.basename(result) == expected_filename, \
+                f"Expected filename {expected_filename}, got {os.path.basename(result)}"
+
+
 if __name__ == "__main__":
     # 수동 테스트 실행
     test_detect_score_change()
@@ -115,5 +161,14 @@ if __name__ == "__main__":
 
     test_multiple_changes()
     print("✓ test_multiple_changes passed")
+
+    test_extract_frame_image_not_exists()
+    print("✓ test_extract_frame_image_not_exists passed")
+
+    test_extract_frame_image_exists()
+    print("✓ test_extract_frame_image_exists passed")
+
+    test_extract_frame_image_zero_padded()
+    print("✓ test_extract_frame_image_zero_padded passed")
 
     print("\nAll tests passed!")

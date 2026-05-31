@@ -1,4 +1,6 @@
+import os
 from typing import List, Dict, Any, Set
+from pathlib import Path
 
 
 def detect_change_points(frame_data: List[Dict[str, Any]],
@@ -122,3 +124,24 @@ def _find_long_absent_ranges(frame_data: List[Dict[str, Any]],
             i += 1
 
     return skip_indices
+
+
+def extract_frame_image(video_dir: str, frame_index: int):
+    """
+    프레임 이미지 파일 경로 반환
+    프레임 파일명: frame_XXXXX.jpg (5자리 0-패딩)
+
+    Args:
+        video_dir: 비디오 프레임 디렉토리 경로
+        frame_index: 프레임 인덱스
+
+    Returns:
+        프레임 이미지 파일 경로 (파일 존재 시) 또는 None
+    """
+    frame_filename = f"frame_{frame_index:05d}.jpg"
+    frame_path = os.path.join(video_dir, frame_filename)
+
+    if os.path.exists(frame_path):
+        return frame_path
+
+    return None
