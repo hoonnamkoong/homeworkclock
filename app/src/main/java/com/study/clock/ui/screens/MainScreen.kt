@@ -418,7 +418,7 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(20.dp))
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text("로그 파일 내보내기 (${savedFileCount.value}개)", fontSize = 14.sp)
                                     }
@@ -741,7 +741,7 @@ fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLi
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
-                Icon(Icons.Default.People, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Info, contentDescription = null, tint = AccentBlue, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "\"$pendingTargetName\" 님과 연결 대기 중",
@@ -880,7 +880,7 @@ fun DefaultInstructions(onStartPairing: (String) -> Unit) {
             shape = RoundedCornerShape(12.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.LinkOff, contentDescription = null, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("연결 링크 생성", fontWeight = FontWeight.Bold)
             }
