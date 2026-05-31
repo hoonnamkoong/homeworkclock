@@ -381,22 +381,39 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     /**
      * 모듈 1: 스마트 프레임 유예 버퍼 (Grace Period Buffer)
      * 얼굴 유실이나 일시적 가림 시, 가중치가 검증된 직전 상태 캐싱 및 유예 제어
+     * 개선: ABSENT는 "연속 30프레임 이상 얼굴 미감지"일 때만 판정 (일시적 인식 실패 무시)
      */
     private class GracePeriodBuffer {
         private var lastFaceDetectedTime = 0L
         private var lastKnownValidState = "FOCUSED"
         private var lastKnownValidPitch = 0f
+        private var consecutiveMissedFrames = 0  // 연속 미감지 프레임 카운트
+        private val ABSENT_THRESHOLD_FRAMES = 30  // ABSENT 판정 임계값 (약 1초, 30fps 기준)
+        private val FRAME_DURATION_MS = 33L      // 30fps ≈ 33ms/frame
 
         fun handleFaceAbsent(now: Long, writingActivity: Float): GazeResult? {
+            consecutiveMissedFrames++
+
+            // ABSENT 판정: 연속 30프레임 이상 얼굴 미감지
+            if (consecutiveMissedFrames >= ABSENT_THRESHOLD_FRAMES) {
+                return GazeResult(
+                    state = "ABSENT",
+                    saccadeRate = 0f,
+                    deviation = 0f,
+                    ear = 0f,
+                    yaw = 0f,
+                    pitch = 0f
+                )
+            }
+
+            // 미감지 초반(30프레임 미만): 직전 상태 유지 (일시적 인식 실패 무시)
             val elapsed = now - lastFaceDetectedTime
-            // 오염 방지: 직전 상태가 집중이었고 깊은 숙임 자세였을 때, 4.5초 이내라면 집중 상태 유지
-            // (추가로 펜 필기 동작 100% 모드: 필기 동작이 활발하면 얼굴이 유실되어도 몰입으로 판단 보완)
             val isEligibleForGrace = lastKnownValidState == "FOCUSED" || writingActivity > 0.4f
             val isPitchedDeep = lastKnownValidPitch < -15f
 
             if (isEligibleForGrace && isPitchedDeep && elapsed <= 4500L) {
                 return GazeResult(
-                    state = "FOCUSED",
+                    state = lastKnownValidState,  // 직전 상태 유지
                     saccadeRate = 0f,
                     deviation = 0f,
                     ear = 0f,
@@ -404,16 +421,27 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
                     pitch = lastKnownValidPitch
                 )
             }
-            return null
+
+            // 그 외의 경우도 직전 상태 유지하여 점수 손실 방지
+            return GazeResult(
+                state = lastKnownValidState,
+                saccadeRate = 0f,
+                deviation = 0f,
+                ear = 0f,
+                yaw = 0f,
+                pitch = lastKnownValidPitch
+            )
         }
 
         fun updateOrResetBuffer(now: Long, yaw: Float, pitch: Float) {
+            // 얼굴 감지됨: 연속 미감지 카운트 리셋
+            consecutiveMissedFrames = 0
+            lastFaceDetectedTime = now
+
             // 탈출 트리거: 고개를 들거나 좌우로 크게 회전하면 유예 버퍼 강제 파괴
             val isEscaped = abs(yaw) > YAW_DISTRACTED_THRESHOLD * 1.5f || pitch > -5f
             if (isEscaped) {
                 lastFaceDetectedTime = 0L
-            } else {
-                lastFaceDetectedTime = now
             }
         }
 
@@ -428,6 +456,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             lastFaceDetectedTime = 0L
             lastKnownValidState = "FOCUSED"
             lastKnownValidPitch = 0f
+            consecutiveMissedFrames = 0
         }
     }
 
