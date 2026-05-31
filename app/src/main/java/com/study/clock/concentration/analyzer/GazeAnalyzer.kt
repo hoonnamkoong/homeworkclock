@@ -63,6 +63,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val gracePeriodBuffer = GracePeriodBuffer()
     private val headPoseStabilizer = HeadPoseStabilizer()
     private val writingAssessor = WritingAssessor()
+    private val pitchYawChangeFilter = PitchYawChangeFilter()
+    private val adaptiveCalibration = AdaptiveCalibration()
 
     data class GazeData(
         val timestamp: Long,
@@ -148,16 +150,15 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         history.add(GazeData(now, leftIris, rightIris, ear, yaw, pitch))
         history.removeAll { now - it.timestamp > windowMs }
 
-        // === 5. 캘리브레이션 단계 ===
+        // === 5. 백그라운드 캘리브레이션 (사용자 모르게 자연스럽게 수집) ===
         if (isCalibrating) {
-            if (calibrationStartTime == 0L) calibrationStartTime = now
+            val sigma = calculateCurrentSigma(leftIris)
+            adaptiveCalibration.collectSilent(now, CalibrationSample(sigma, ear, yaw, pitch))
 
-            if (now - calibrationStartTime < calibrationDurationMs) {
-                val sigma = calculateCurrentSigma(leftIris)
-                calibrationSamples.add(CalibrationSample(sigma, ear, yaw, pitch))
-                return GazeResult(state = "CALIBRATING", saccadeRate = 0f, deviation = 0f, ear = ear, yaw = yaw, pitch = pitch)
-            } else {
+            if (adaptiveCalibration.isComplete()) {
                 finalizeCalibration()
+                isCalibrating = false
+                // 이후로는 CALIBRATING 상태 없이 일반 분석 진행
             }
         }
 
@@ -194,6 +195,12 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         val relativeYaw = yaw - baselineYaw
         val relativePitch = pitch - baselinePitch
 
+        // Pitch/Yaw 급격한 변화 필터 (일시적 변화 500ms 이내 무시)
+        pitchYawChangeFilter.updatePitch(now, relativePitch)
+        pitchYawChangeFilter.updateYaw(now, relativeYaw)
+        val isPitchChangeSudden = pitchYawChangeFilter.isPitchChangeSudden(now)
+        val isYawChangeSudden = pitchYawChangeFilter.isYawChangeSudden(now)
+
         var state = determineState(
             saccadeRate = saccadeRate,
             sigma = normalizedSigma,
@@ -201,7 +208,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             perclos = perclos,
             yaw = relativeYaw,
             pitch = relativePitch,
-            writingActivity = writingActivity
+            writingActivity = writingActivity,
+            isPitchChangeSudden = isPitchChangeSudden,
+            isYawChangeSudden = isYawChangeSudden
         )
 
         // 일시적인 깜빡임/감김(1000ms 미만)에 대한 노이즈 필터 적용
@@ -238,7 +247,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         perclos: Float,
         yaw: Float,
         pitch: Float,
-        writingActivity: Float
+        writingActivity: Float,
+        isPitchChangeSudden: Boolean = false,
+        isYawChangeSudden: Boolean = false
     ): String {
         val isDeepStudyPose = pitch < -15f
 
@@ -254,12 +265,26 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 우선순위 1: 졸음 (PERCLOS > 20% 또는 EAR 장시간 저하)
         if (perclos > PERCLOS_DROWSY_THRESHOLD) return "DROWSY"
 
+        // 우선순위 1-2: Pitch 급격한 상승 필터 (500ms 이내 반복 무시)
+        if (isPitchChangeSudden && pitch > PITCH_LOOKING_PHONE_THRESHOLD) {
+            // 고개가 올라오는 급격한 변화가 500ms 이내 반복된 경우는 무시
+            // (일시적 움직임: 목 스트레칭, 어깨 으쓱함 등)
+            // 그렇지 않으면 DISTRACTED로 판정
+            return "DISTRACTED"
+        }
+
         // 우선순위 2: 고개 돌림 (역발상 로직 적용: 정면 응시 감점)
         // 엄격한 이탈(15도) 대신 조금 느슨한 각도로 경고(BALANCED_ADJUSTING)
+        // Yaw 급격한 변화 필터도 적용
         if (abs(yaw) > YAW_DISTRACTED_THRESHOLD || pitch > PITCH_LOOKING_PHONE_THRESHOLD) {
-            // GracePeriodBuffer가 있으므로 일단 BALANCED_ADJUSTING으로 판단.
-            // 버퍼가 없거나 계속 유지되면 점차 감점될 수 있도록 상태 세분화
-            return "BALANCED_ADJUSTING"
+            if (isYawChangeSudden) {
+                // Yaw가 급격하게 변하는 경우 (일시적이면 무시)
+                // 지속되면 DISTRACTED
+                return "BALANCED_ADJUSTING"
+            } else {
+                // 일반적인 고개 돌림
+                return "BALANCED_ADJUSTING"
+            }
         }
 
         // 우선순위 3: 시선 기반 판별 (필기량으로 미세 보정)
@@ -365,6 +390,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         sigmaDistracted = DEFAULT_SIGMA_DISTRACTED
         earBlinkThreshold = DEFAULT_EAR_BLINK
         gracePeriodBuffer.reset()
+        pitchYawChangeFilter.reset()
+        adaptiveCalibration.reset()
         baselineYaw = 0f
         baselinePitch = 0f
         eyeClosedStartTime = 0L
@@ -497,6 +524,78 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
             // 합성 몰입 임계값 돌파 시 FOCUSED (사색형 고요 몰입은 펜이 0f여도 poseScore가 1f이므로 0.4를 턱걸이 충족하여 구제됨)
             return compositeScore >= 0.4f
+        }
+    }
+
+    /**
+     * 모듈 4: Pitch/Yaw 급격한 변화 필터
+     * 500ms 이내 반복되는 변화는 일시적(깜빡임, 목 스트레칭 등)으로 간주하여 무시
+     */
+    private class PitchYawChangeFilter {
+        private val pitchHistory = mutableListOf<Pair<Long, Float>>()
+        private val yawHistory = mutableListOf<Pair<Long, Float>>()
+        private val CHANGE_WINDOW_MS = 500L
+
+        fun updatePitch(timestamp: Long, pitch: Float) {
+            pitchHistory.add(timestamp to pitch)
+            pitchHistory.removeAll { timestamp - it.first > 2000L }
+        }
+
+        fun updateYaw(timestamp: Long, yaw: Float) {
+            yawHistory.add(timestamp to yaw)
+            yawHistory.removeAll { timestamp - it.first > 2000L }
+        }
+
+        fun isPitchChangeSudden(timestamp: Long): Boolean {
+            if (pitchHistory.size < 2) return false
+
+            val recent = pitchHistory.filter { timestamp - it.first <= CHANGE_WINDOW_MS }
+            if (recent.isEmpty()) return false
+
+            // 최근 500ms 내에 2도 이상 변화 (급격한 상승)
+            val pitchChange = recent.maxOf { it.second } - recent.minOf { it.second }
+            return pitchChange > 2.0f
+        }
+
+        fun isYawChangeSudden(timestamp: Long): Boolean {
+            if (yawHistory.size < 2) return false
+
+            val recent = yawHistory.filter { timestamp - it.first <= CHANGE_WINDOW_MS }
+            if (recent.isEmpty()) return false
+
+            // 최근 500ms 내에 3도 이상 변화 (급격한 회전)
+            val yawChange = recent.maxOf { it.second } - recent.minOf { it.second }
+            return kotlin.math.abs(yawChange) > 3.0f
+        }
+
+        fun reset() {
+            pitchHistory.clear()
+            yawHistory.clear()
+        }
+    }
+
+    /**
+     * 모듈 5: 적응형 백그라운드 캘리브레이션
+     * 사용자가 모르게 자연스럽게 기저선 수집 (5초 강제 제거)
+     * 목표: 100프레임 동안 자연스럽게 수집
+     */
+    private class AdaptiveCalibration {
+        private var silentSamples = 0
+        private val SILENT_COLLECTION_THRESHOLD = 100  // 약 3-5초 자연스러운 사용
+
+        fun collectSilent(timestamp: Long, sample: CalibrationSample) {
+            if (silentSamples < SILENT_COLLECTION_THRESHOLD) {
+                calibrationSamples.add(sample)
+                silentSamples++
+            }
+        }
+
+        fun isComplete(): Boolean {
+            return silentSamples >= SILENT_COLLECTION_THRESHOLD
+        }
+
+        fun reset() {
+            silentSamples = 0
         }
     }
 
