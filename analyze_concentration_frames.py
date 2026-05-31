@@ -6,6 +6,47 @@ from typing import List, Dict, Any, Set, Optional
 from pathlib import Path
 
 
+def parse_json_log(json_file: str) -> List[Dict[str, Any]]:
+    """
+    JSON 로그 파일 파싱 (JSONL 형식)
+    각 라인이 하나의 JSON 객체
+
+    Args:
+        json_file: JSON 로그 파일 경로
+
+    Returns:
+        frame_index, score, state를 포함하는 프레임 데이터 리스트
+    """
+    frames = []
+
+    try:
+        with open(json_file, 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+
+                try:
+                    obj = json.loads(line)
+
+                    # frame_index, score, state가 모두 있는지 확인
+                    if 'frame_index' in obj and 'score' in obj and 'state' in obj:
+                        frames.append({
+                            'frame_index': obj['frame_index'],
+                            'score': obj['score'],
+                            'state': obj['state']
+                        })
+                except json.JSONDecodeError:
+                    # JSON 파싱 오류는 무시하고 계속
+                    continue
+    except FileNotFoundError:
+        print(f"오류: 파일을 찾을 수 없습니다: {json_file}")
+    except Exception as e:
+        print(f"오류: 파일 읽기 실패: {e}")
+
+    return frames
+
+
 def detect_change_points(frame_data: List[Dict[str, Any]],
                         score_threshold: int = 3) -> List[Dict[str, Any]]:
     """

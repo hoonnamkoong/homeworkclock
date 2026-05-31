@@ -4,7 +4,7 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from analyze_concentration_frames import detect_change_points, extract_frame_image, evaluate_frame_with_ollama
+from analyze_concentration_frames import detect_change_points, extract_frame_image, evaluate_frame_with_ollama, parse_json_log
 
 
 def test_detect_score_change():
@@ -157,6 +157,76 @@ def test_evaluate_frame_returns_dict():
         assert 1 <= result["concentration"] <= 10, f"concentration should be 1-10, got {result['concentration']}"
 
 
+def test_parse_json_log():
+    """실제 로그 파일 파싱"""
+    log_file = r"C:\Users\Hoon_DT\Downloads\새 폴더\gaze_log_20260522_160420\gaze_log_20260522_160420.json"
+
+    frames = parse_json_log(log_file)
+    assert len(frames) > 0, f"Expected frames from log file, got {len(frames)}"
+    assert all('frame_index' in f for f in frames), f"All frames should have frame_index"
+    assert all('score' in f for f in frames), f"All frames should have score"
+    assert all('state' in f for f in frames), f"All frames should have state"
+
+
+def test_parse_json_log_filters_incomplete():
+    """frame_index, score, state가 모두 없는 항목은 필터링"""
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False, encoding='utf-8') as f:
+        # 완전한 JSON
+        f.write('{"frame_index": 1, "score": 50, "state": "FOCUSED"}\n')
+        # frame_index 없음
+        f.write('{"score": 50, "state": "FOCUSED"}\n')
+        # score 없음
+        f.write('{"frame_index": 2, "state": "FOCUSED"}\n')
+        # state 없음
+        f.write('{"frame_index": 3, "score": 50}\n')
+        # 모두 있음
+        f.write('{"frame_index": 4, "score": 60, "state": "DISTRACTED"}\n')
+        temp_path = f.name
+
+    try:
+        frames = parse_json_log(temp_path)
+        assert len(frames) == 2, f"Expected 2 complete frames, got {len(frames)}"
+        assert frames[0]['frame_index'] == 1
+        assert frames[1]['frame_index'] == 4
+    finally:
+        os.unlink(temp_path)
+
+
+def test_parse_json_log_skips_invalid_json():
+    """유효하지 않은 JSON은 무시하고 계속 진행"""
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False, encoding='utf-8') as f:
+        f.write('{"frame_index": 1, "score": 50, "state": "FOCUSED"}\n')
+        f.write('this is not json\n')
+        f.write('{"frame_index": 2, "score": 60, "state": "DISTRACTED"}\n')
+        temp_path = f.name
+
+    try:
+        frames = parse_json_log(temp_path)
+        assert len(frames) == 2, f"Expected 2 valid frames, got {len(frames)}"
+        assert frames[0]['frame_index'] == 1
+        assert frames[1]['frame_index'] == 2
+    finally:
+        os.unlink(temp_path)
+
+
+def test_parse_json_log_empty_file():
+    """빈 파일 처리"""
+    with tempfile.NamedTemporaryFile(mode='w', suffix='.json', delete=False, encoding='utf-8') as f:
+        temp_path = f.name
+
+    try:
+        frames = parse_json_log(temp_path)
+        assert len(frames) == 0, f"Expected 0 frames from empty file, got {len(frames)}"
+    finally:
+        os.unlink(temp_path)
+
+
+def test_parse_json_log_nonexistent_file():
+    """존재하지 않는 파일 처리"""
+    frames = parse_json_log("/nonexistent/file/path.json")
+    assert len(frames) == 0, f"Expected 0 frames from nonexistent file, got {len(frames)}"
+
+
 if __name__ == "__main__":
     # 수동 테스트 실행
     test_detect_score_change()
@@ -185,5 +255,20 @@ if __name__ == "__main__":
 
     test_extract_frame_image_zero_padded()
     print("✓ test_extract_frame_image_zero_padded passed")
+
+    test_parse_json_log()
+    print("✓ test_parse_json_log passed")
+
+    test_parse_json_log_filters_incomplete()
+    print("✓ test_parse_json_log_filters_incomplete passed")
+
+    test_parse_json_log_skips_invalid_json()
+    print("✓ test_parse_json_log_skips_invalid_json passed")
+
+    test_parse_json_log_empty_file()
+    print("✓ test_parse_json_log_empty_file passed")
+
+    test_parse_json_log_nonexistent_file()
+    print("✓ test_parse_json_log_nonexistent_file passed")
 
     print("\nAll tests passed!")
