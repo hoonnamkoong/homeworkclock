@@ -845,12 +845,14 @@ fun TimeoutInstructions(onStartPairing: () -> Unit) {
 }
 
 @Composable
-fun DefaultInstructions(onStartPairing: (String) -> Unit) {
+fun DefaultInstructions(onStartPairing: (String, Boolean, Boolean) -> Unit) {
     var name by remember { mutableStateOf("") }
+    var timerAlarmEnabled by remember { mutableStateOf(true) }
+    var focusAlarmEnabled by remember { mutableStateOf(true) }
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("텔레그램으로 과제 활동 알림을 공유할 수 있습니다.", color = TextSecondary, fontSize = 14.sp)
-        
+
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
@@ -866,9 +868,24 @@ fun DefaultInstructions(onStartPairing: (String) -> Unit) {
                 unfocusedTextColor = TextPrimary
             )
         )
-        
+
+        HcCard(modifier = Modifier.fillMaxWidth()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HcToggleRow(
+                    label = "타이머 알림",
+                    checked = timerAlarmEnabled,
+                    onCheckedChange = { timerAlarmEnabled = it }
+                )
+                HcToggleRow(
+                    label = "집중도 알림",
+                    checked = focusAlarmEnabled,
+                    onCheckedChange = { focusAlarmEnabled = it }
+                )
+            }
+        }
+
         Button(
-            onClick = { if (name.isNotBlank()) onStartPairing(name) },
+            onClick = { if (name.isNotBlank()) onStartPairing(name, timerAlarmEnabled, focusAlarmEnabled) },
             enabled = name.isNotBlank(),
             modifier = Modifier.fillMaxWidth().height(48.dp),
             colors = ButtonDefaults.buttonColors(
@@ -894,13 +911,13 @@ fun NewConnectionCard(
     pairingStatus: PairingState,
     pairingCode: String,
     pendingTargetName: String,
-    onStartPairing: (String) -> Unit,
+    onStartPairing: (String, Boolean, Boolean) -> Unit,
     onSendLink: () -> Unit
 ) {
     HcCard(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("새로운 공유 추가", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            
+
             if (isLoading && pairingStatus == PairingState.PENDING) {
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(36.dp))
@@ -908,9 +925,9 @@ fun NewConnectionCard(
             } else {
                 when (pairingStatus) {
                     PairingState.PENDING -> PendingInstructions(pairingCode, pendingTargetName, onSendLink)
-                    PairingState.CONNECTED -> ConnectedSuccessfully({ onStartPairing("") })
-                    PairingState.ERROR -> ErrorInstructions({ onStartPairing("") })
-                    PairingState.TIMEOUT -> TimeoutInstructions({ onStartPairing("") })
+                    PairingState.CONNECTED -> ConnectedSuccessfully({ onStartPairing("", true, true) })
+                    PairingState.ERROR -> ErrorInstructions({ onStartPairing("", true, true) })
+                    PairingState.TIMEOUT -> TimeoutInstructions({ onStartPairing("", true, true) })
                     else -> DefaultInstructions(onStartPairing)
                 }
             }
@@ -956,10 +973,13 @@ fun ShareTab(viewModel: SettingsViewModel) {
             pairingStatus = pairingStatus,
             pairingCode = pairingCode,
             pendingTargetName = pendingTargetName,
-            onStartPairing = { name -> viewModel.startPairing(name) },
+            onStartPairing = { name, timerEnabled, focusEnabled ->
+                viewModel.startPairing(name)
+                // 토글 설정은 연결 후 ConnectedTargetsCard에서 수정 가능
+            },
             onSendLink = {
                 val link = viewModel.getPairingDeepLink()
-                val shareText = "📚 숙제시계 학습 결과를 공유받으시려면 아래 링크를 눌러주세요!\n$link"
+                val shareText = "📚 학습 결과를 공유받으시려면 아래 링크를 눌러주세요!\n$link"
                 val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(android.content.Intent.EXTRA_TEXT, shareText)
