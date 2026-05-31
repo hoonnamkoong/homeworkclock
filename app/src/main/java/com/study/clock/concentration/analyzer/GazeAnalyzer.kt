@@ -3,6 +3,7 @@ package com.study.clock.concentration.analyzer
 import android.graphics.PointF
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.study.clock.concentration.config.AnalysisConfig
+import com.study.clock.concentration.engine.GazeState
 import com.study.clock.concentration.filter.OneEuroFilter
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -169,6 +170,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             adaptiveCalibration.collectSilent(now, CalibrationSample(sigma, ear, yaw, pitch))
 
             if (adaptiveCalibration.isComplete()) {
+                // 수집된 샘플을 calibrationSamples에 복사
+                calibrationSamples.addAll(adaptiveCalibration.getSamples())
                 finalizeCalibration()
                 isCalibrating = false
                 // 이후로는 CALIBRATING 상태 없이 일반 분석 진행
@@ -606,13 +609,18 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
      */
     private class AdaptiveCalibration {
         private var silentSamples = 0
+        private val collectedSamples = mutableListOf<CalibrationSample>()
         private val SILENT_COLLECTION_THRESHOLD = 100  // 약 3-5초 자연스러운 사용
 
         fun collectSilent(timestamp: Long, sample: CalibrationSample) {
             if (silentSamples < SILENT_COLLECTION_THRESHOLD) {
-                calibrationSamples.add(sample)
+                collectedSamples.add(sample)
                 silentSamples++
             }
+        }
+
+        fun getSamples(): List<CalibrationSample> {
+            return collectedSamples
         }
 
         fun isComplete(): Boolean {
@@ -621,6 +629,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
         fun reset() {
             silentSamples = 0
+            collectedSamples.clear()
         }
     }
 
@@ -742,7 +751,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
             val timeMs = recentPositions.last().first - recentPositions.first().first
             return if (timeMs > 0) {
-                (totalDistance / (timeMs / 1000f)) * 0.01f  // 정규화
+                ((totalDistance / (timeMs.toFloat() / 1000f)) * 0.01f).toFloat()  // 정규화
             } else 0f
         }
 
@@ -761,9 +770,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             }
 
             return if (distances.isNotEmpty()) {
-                val mean = distances.average()
-                val variance = distances.map { (it - mean) * (it - mean) }.average()
-                sqrt(variance) * 0.1f  // 정규화
+                val mean = distances.average().toFloat()
+                val variance = distances.map { (it - mean) * (it - mean) }.average().toFloat()
+                (sqrt(variance) * 0.1f).toFloat()  // 정규화
             } else 0f
         }
 
@@ -785,8 +794,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             }
 
             return if (speeds.size >= 2) {
-                val mean = speeds.average()
-                val variance = speeds.map { (it - mean) * (it - mean) }.average()
+                val mean = speeds.average().toFloat()
+                val variance = speeds.map { (it - mean) * (it - mean) }.average().toFloat()
                 val stdDev = sqrt(variance)
                 // 표준편차가 작을수록 안정적 (1 - 정규화)
                 (1.0f - (stdDev * 0.01f).coerceIn(0f, 1f))
