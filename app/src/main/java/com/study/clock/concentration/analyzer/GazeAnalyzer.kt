@@ -78,13 +78,16 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
     /**
      * 필기 활동량(writingActivity) 보조 지표를 수용하도록 analyze 확장
+     * 개선: 몸통 감지 여부를 고려하여 ABSENT 판정 정확도 향상
      */
-    fun analyze(result: FaceLandmarkerResult?, writingActivity: Float = 0f): GazeResult {
+    fun analyze(result: FaceLandmarkerResult?, writingActivity: Float = 0f, bodyDetected: Boolean = false): GazeResult {
         val now = System.currentTimeMillis()
 
         // === [모듈 1] 얼굴 미감지 시 스마트 프레임 유예 버퍼 처리 ===
         if (result == null || result.faceLandmarks().isEmpty()) {
-            val bufferedResult = gracePeriodBuffer.handleFaceAbsent(now, writingActivity)
+            // 몸통이 감지되면 사용자가 여전히 앉아있다는 뜻 → ABSENT 판정 지연
+            val writingActivityAdjusted = if (bodyDetected) writingActivity + 0.5f else writingActivity
+            val bufferedResult = gracePeriodBuffer.handleFaceAbsent(now, writingActivityAdjusted)
             if (bufferedResult != null) {
                 return bufferedResult
             }

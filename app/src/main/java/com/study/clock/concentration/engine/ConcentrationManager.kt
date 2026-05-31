@@ -32,8 +32,8 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         private const val MAX_HISTORY_SIZE = 300
     }
 
-    fun processResult(result: FaceLandmarkerResult?, writingActivity: Float = 0f): GazeResult {
-        val gazeResult = gazeAnalyzer.analyze(result, writingActivity)
+    fun processResult(result: FaceLandmarkerResult?, writingActivity: Float = 0f, bodyDetected: Boolean = false): GazeResult {
+        val gazeResult = gazeAnalyzer.analyze(result, writingActivity, bodyDetected)
         
         val stateEnum = try {
             GazeState.valueOf(gazeResult.state)

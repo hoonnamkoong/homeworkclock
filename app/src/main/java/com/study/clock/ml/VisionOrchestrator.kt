@@ -7,15 +7,17 @@ import com.study.clock.concentration.config.AnalysisConfig
 import com.study.clock.ml.trackers.FaceTracker
 import com.study.clock.ml.trackers.HandTracker
 import com.study.clock.ml.trackers.ObjectTracker
+import com.study.clock.ml.trackers.PoseTracker
 
 sealed class VisionResult {
     data class Success(
         val timestampMs: Long,
         val faceResult: FaceLandmarkerResult?,
         val hasHand: Boolean,
+        val hasPose: Boolean,
         val objects: Map<String, Float>
     ) : VisionResult()
-    
+
     data class Error(val message: String) : VisionResult()
 }
 
@@ -27,26 +29,32 @@ class VisionOrchestrator(
     // LLM 합의안: 지연 초기화(lazy) 적용으로 OOM 방지 및 메모리 최적화
     // 초기 콜백을 내부 변수로 감싸 단일 Result 로 방출합니다.
     @Volatile private var latestHandResult = false
+    @Volatile private var latestPoseResult = false
     @Volatile private var latestObjectResult = emptyMap<String, Float>()
 
-    private val faceTracker by lazy { 
+    private val faceTracker by lazy {
         FaceTracker(context, config) { faceResult ->
             // FaceTracker 가 메인 루프를 담당하므로, 결과 수합 시점은 Face 기준
             onResult(VisionResult.Success(
                 timestampMs = System.currentTimeMillis(),
                 faceResult = faceResult,
                 hasHand = latestHandResult,
+                hasPose = latestPoseResult,
                 objects = latestObjectResult
             ))
-        } 
+        }
     }
-    
-    private val handTracker by lazy { 
-        HandTracker(context) { hasHand -> latestHandResult = hasHand } 
+
+    private val handTracker by lazy {
+        HandTracker(context) { hasHand -> latestHandResult = hasHand }
     }
-    
-    private val objectTracker by lazy { 
-        ObjectTracker(context) { objects -> latestObjectResult = objects } 
+
+    private val poseTracker by lazy {
+        PoseTracker(context) { hasPose -> latestPoseResult = hasPose }
+    }
+
+    private val objectTracker by lazy {
+        ObjectTracker(context) { objects -> latestObjectResult = objects }
     }
 
     private var lastYoloTimestamp = 0L
@@ -56,11 +64,14 @@ class VisionOrchestrator(
         try {
             // 1. 얼굴 인식 (메인 루프)
             faceTracker.detectAsync(mpImage, timestampMs)
-            
+
             // 2. 손 인식
             handTracker.detectAsync(mpImage, timestampMs)
-            
-            // 3. 사물 인식 (정책 기반 스로틀링)
+
+            // 3. 몸통 인식 (ABSENT 판정 개선용)
+            poseTracker.detectAsync(mpImage, timestampMs)
+
+            // 4. 사물 인식 (정책 기반 스로틀링)
             if (timestampMs - lastYoloTimestamp >= YOLO_INTERVAL_MS) {
                 lastYoloTimestamp = timestampMs
                 objectTracker.detectAsync(mpImage, timestampMs)
@@ -75,6 +86,7 @@ class VisionOrchestrator(
         try {
             faceTracker.close()
             handTracker.close()
+            poseTracker.close()
             objectTracker.close()
         } catch (e: Exception) {
             e.printStackTrace()

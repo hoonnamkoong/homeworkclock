@@ -23,8 +23,10 @@ class ConcentrationAnalyzer(
     private val concentrationManager = ConcentrationManager(config)
     private var distractionStartTime = 0L
 
-    // 최신 Hand 및 Object 상태 (스레드 안전성 고려)
+    // 최신 Hand, Body 및 Object 상태 (스레드 안전성 고려)
     @Volatile var isHandDetected: Boolean = false
+        private set
+    @Volatile var isBodyDetected: Boolean = false
         private set
     @Volatile var latestObjects: Map<String, Float> = emptyMap()
         private set
@@ -38,13 +40,14 @@ class ConcentrationAnalyzer(
             is VisionResult.Success -> {
                 // 백그라운드 스레드에서 수집된 정보들을 상태에 업데이트
                 isHandDetected = result.hasHand
+                isBodyDetected = result.hasPose
                 latestObjects = result.objects
-                
+
                 // 손이 감지되면 필기 활동(Writing Activity)으로 간주하여 1.0f 전달
                 val writingActivity = if (isHandDetected) 1.0f else 0.0f
-                
-                // 집중도 엔진 처리
-                val gazeResult = concentrationManager.processResult(result.faceResult, writingActivity)
+
+                // 집중도 엔진 처리 (몸통 감지 정보도 전달하여 ABSENT 판정 정확도 개선)
+                val gazeResult = concentrationManager.processResult(result.faceResult, writingActivity, result.hasPose)
                 
                 // 역발상 페널티 및 긍정적 보상 (2초 유예 적용)
                 val nowTime = System.currentTimeMillis()
