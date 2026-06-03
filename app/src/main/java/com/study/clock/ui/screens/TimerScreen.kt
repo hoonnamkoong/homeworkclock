@@ -189,7 +189,7 @@ fun TimerScreen(
                                                     .background(TextSecondary.copy(alpha = 0.4f))
                                             )
                                             Text(
-                                                text = "상태: $concentrationState",
+                                                text = "상태: ${concentrationLabel(concentrationState)}",
                                                 color = borderColor,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold
@@ -790,7 +790,7 @@ fun TimerTopBar(
                         .background(borderColor)
                 )
                 Text(
-                    text = "상태: $concentrationState",
+                    text = "상태: ${concentrationLabel(concentrationState)}",
                     color = borderColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
@@ -1127,4 +1127,15 @@ private fun formatTime(seconds: Long): String {
     val m = seconds / 60
     val s = seconds % 60
     return "%02d:%02d".format(m, s)
+}
+
+private fun concentrationLabel(state: String): String = when (state) {
+    "FOCUSED"      -> "집중 중"
+    "THINKING"     -> "생각 중"
+    "SPACING_OUT"  -> "멍 때리는 중"
+    "DISTRACTED"   -> "주의 분산"
+    "DROWSY"       -> "졸음"
+    "ABSENT"       -> "자리 비움"
+    "CALIBRATING"  -> "보정 중"
+    else           -> state
 }
