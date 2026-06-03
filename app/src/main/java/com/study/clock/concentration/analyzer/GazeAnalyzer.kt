@@ -178,7 +178,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             }
         }
 
-        if (history.size < 3) {
+        // 최초 캘리브레이션 중에만 CALIBRATING 노출. 캘 완료 후 얼굴 일시 유실로
+        // history가 비어도 CALIBRATING이 재발하지 않도록 isCalibrating 조건으로 한정
+        if (isCalibrating && history.size < 3) {
             return GazeResult(state = "CALIBRATING", saccadeRate = 0f, deviation = 0f, ear = ear, yaw = yaw, pitch = pitch)
         }
 
@@ -291,37 +293,29 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 우선순위 1: 졸음 (PERCLOS > 20% 또는 EAR 장시간 저하)
         if (perclos > PERCLOS_DROWSY_THRESHOLD) return "DROWSY"
 
-        // 우선순위 1-2: Pitch 급격한 상승 필터 (500ms 이내 반복 무시)
-        if (isPitchChangeSudden && pitch > PITCH_LOOKING_PHONE_THRESHOLD) {
-            // 고개가 올라오는 급격한 변화가 500ms 이내 반복된 경우는 무시
-            // (일시적 움직임: 목 스트레칭, 어깨 으쓱함 등)
-            // 그렇지 않으면 DISTRACTED로 판정
+        // 우선순위 2: 고개 방향 이탈 — 지속적일 때만 페널티, 순간적 움직임(글랜스/목 스트레칭)은 무시
+        // (기존 if/else 양쪽이 동일한 죽은 코드였음. sudden=일시적이므로 페널티 제외하도록 의도 복원)
+        val isPitchedUp = pitch > PITCH_LOOKING_PHONE_THRESHOLD   // 위쪽(폰/딴 곳) 응시
+        val isYawTurned = abs(yaw) > YAW_DISTRACTED_THRESHOLD     // 좌우 고개 돌림
+
+        if (isPitchedUp && !isPitchChangeSudden) {
+            // 지속적으로 위를 응시 = 딴짓
             return "DISTRACTED"
         }
-
-        // 우선순위 2: 고개 돌림 (역발상 로직 적용: 정면 응시 감점)
-        // 엄격한 이탈(15도) 대신 조금 느슨한 각도로 경고(BALANCED_ADJUSTING)
-        // Yaw 급격한 변화 필터도 적용
-        if (abs(yaw) > YAW_DISTRACTED_THRESHOLD || pitch > PITCH_LOOKING_PHONE_THRESHOLD) {
-            if (isYawChangeSudden) {
-                // Yaw가 급격하게 변하는 경우 (일시적이면 무시)
-                // 지속되면 DISTRACTED
-                return "BALANCED_ADJUSTING"
-            } else {
-                // 일반적인 고개 돌림
-                return "BALANCED_ADJUSTING"
-            }
+        if (isYawTurned && !isYawChangeSudden) {
+            // 지속적인 고개 돌림 = 주의 분산
+            return "BALANCED_ADJUSTING"
         }
 
         // 우선순위 3: 시선 기반 판별 (필기량으로 미세 보정)
-        val isSpacingOut = saccadeRate < 0.5f && sigma < sigmaSpacingOut
+        // 안정된 시선은 집중 독서/사고로 간주. 기존엔 isSpacingOut(⊂isThinking)이 먼저 걸려
+        // 집중 독서가 MAINTAINING(70)으로 강등됐음 → 멍때림 판정은 Phase 3 연속점수에서 재도입
         val isThinking = saccadeRate < 0.5f && sigma < sigmaThinking
         val isGazeDistracted = saccadeRate >= 1.0f && sigma > sigmaDistracted
 
         return when {
-            isSpacingOut && writingActivity < 0.2f -> "MAINTAINING"
-            isThinking -> "THINKING"
             isGazeDistracted && writingActivity < 0.3f -> "DISTRACTED"
+            isThinking -> "THINKING"
             else -> "FOCUSED"
         }
     }
@@ -398,30 +392,25 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
     }
 
+    /**
+     * 세션 중 전환(과목 변경 등)용 소프트 리셋.
+     * 일시 상태(히스토리/필터/버퍼)만 초기화하고, 학습된 캘리브레이션 baseline과
+     * 동적 임계값은 보존하여 평가 도중 CALIBRATING이 재발하지 않도록 한다.
+     * (기존엔 isCalibrating=true + baseline 초기화로 과목 전환 시마다 재캘리브레이션됐음)
+     */
     fun reset() {
         history.clear()
         earHistory.clear()
-        calibrationSamples.clear()
-        isCalibrating = true
-        calibrationStartTime = 0L
         blinkCount = 0
         lastBlinkTimestamp = 0L
         filterLeftX.reset()
         filterLeftY.reset()
         filterRightX.reset()
         filterRightY.reset()
-        saccadeVelocityThreshold = DEFAULT_VELOCITY_THRESHOLD
-        sigmaSpacingOut = DEFAULT_SIGMA_SPACING_OUT
-        sigmaThinking = DEFAULT_SIGMA_THINKING
-        sigmaDistracted = DEFAULT_SIGMA_DISTRACTED
-        earBlinkThreshold = DEFAULT_EAR_BLINK
         gracePeriodBuffer.reset()
         pitchYawChangeFilter.reset()
-        adaptiveCalibration.reset()
         handMovementTracker.reset()
         concentrationTrendAnalyzer.reset()
-        baselineYaw = 0f
-        baselinePitch = 0f
         eyeClosedStartTime = 0L
         lastValidGazeState = "FOCUSED"
     }
@@ -446,13 +435,13 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         private var lastKnownValidState = "FOCUSED"
         private var lastKnownValidPitch = 0f
         private var consecutiveMissedFrames = 0  // 연속 미감지 프레임 카운트
-        private val ABSENT_THRESHOLD_FRAMES = 30  // ABSENT 판정 임계값 (약 1초, 30fps 기준)
-        private val FRAME_DURATION_MS = 33L      // 30fps ≈ 33ms/frame
+        private val ABSENT_THRESHOLD_FRAMES = 3  // 일시적 카메라 프레임 드롭(~100-300ms)만 보호
 
         fun handleFaceAbsent(now: Long, writingActivity: Float): GazeResult? {
             consecutiveMissedFrames++
 
-            // ABSENT 판정: 연속 30프레임 이상 얼굴 미감지
+            // 3프레임 이상 연속 미감지 = 즉시 부재 판정
+            // (기존엔 30프레임 동안 직전 상태(FOCUSED)를 반환해 까만 화면에서 점수가 상승하는 버그가 있었음)
             if (consecutiveMissedFrames >= ABSENT_THRESHOLD_FRAMES) {
                 return GazeResult(
                     state = "ABSENT",
@@ -464,23 +453,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
                 )
             }
 
-            // 미감지 초반(30프레임 미만): 직전 상태 유지 (일시적 인식 실패 무시)
-            val elapsed = now - lastFaceDetectedTime
-            val isEligibleForGrace = lastKnownValidState == "FOCUSED" || writingActivity > 0.4f
-            val isPitchedDeep = lastKnownValidPitch < -15f
-
-            if (isEligibleForGrace && isPitchedDeep && elapsed <= 4500L) {
-                return GazeResult(
-                    state = lastKnownValidState,  // 직전 상태 유지
-                    saccadeRate = 0f,
-                    deviation = 0f,
-                    ear = 0f,
-                    yaw = 0f,
-                    pitch = lastKnownValidPitch
-                )
-            }
-
-            // 그 외의 경우도 직전 상태 유지하여 점수 손실 방지
+            // 3프레임 미만: 카메라 프레임 드롭으로 간주하여 직전 상태 유지
             return GazeResult(
                 state = lastKnownValidState,
                 saccadeRate = 0f,
