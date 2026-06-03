@@ -98,6 +98,9 @@ fun TimerScreen(
         }
     }
 
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -111,8 +114,6 @@ fun TimerScreen(
             }
     ) {
         Scaffold(containerColor = BgPrimary) { padding ->
-            val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-            val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
             if (isLandscape) {
                 Row(
@@ -142,9 +143,14 @@ fun TimerScreen(
                             else -> FocusGray
                         }
 
-                        val lsWm = LocalContext.current.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
-                        @Suppress("DEPRECATION")
-                        val lsPreviewRotation = when (lsWm.defaultDisplay.rotation) {
+                        val lsCtx = LocalContext.current
+                        val lsRotation = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            lsCtx.display?.rotation
+                        } else {
+                            @Suppress("DEPRECATION")
+                            (lsCtx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
+                        }
+                        val lsPreviewRotation = when (lsRotation) {
                             android.view.Surface.ROTATION_90  ->  90f
                             android.view.Surface.ROTATION_270 -> -90f
                             else -> 0f
@@ -203,7 +209,7 @@ fun TimerScreen(
                                 if (hasCameraPermission) {
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
                                             .background(borderColor.copy(alpha = 0.15f))
                                             .border(2.dp, borderColor, CircleShape)
@@ -379,13 +385,14 @@ fun TimerScreen(
                         }
                     }
 
-                    // 우측 타이머 다이얼 패널
-                    Box(
+                    // 우측 타이머 다이얼 패널 — 기기 화면 높이에 맞춰 동적 크기
+                    BoxWithConstraints(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
                         contentAlignment = Alignment.Center
                     ) {
+                        val dialSize = (maxHeight * 0.85f).coerceIn(160.dp, 260.dp)
                         androidx.compose.animation.AnimatedVisibility(
                             visible = tasks.isNotEmpty(),
                             enter = fadeIn() + expandIn(),
@@ -397,7 +404,7 @@ fun TimerScreen(
                                 currentTaskTimeLeft = currentTaskTimeLeft,
                                 totalTimeLeft = totalTimeLeft,
                                 totalSecondsAll = totalSecondsAll,
-                                dialSize = 220.dp // 가로모드 최적화 크기
+                                dialSize = dialSize
                             )
                         }
                     }
@@ -567,7 +574,7 @@ fun TimerScreen(
             ) {
                 Box(
                     modifier = Modifier
-                        .padding(top = 80.dp)
+                        .padding(top = if (isLandscape) 20.dp else 80.dp)
                         .clip(RoundedCornerShape(32.dp))
                         .background(FocusRed.copy(alpha = 0.85f))
                         .padding(horizontal = 24.dp, vertical = 14.dp),
@@ -645,9 +652,12 @@ fun CameraPreview(
         }
     }
 
-    val windowManager = context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
-    @Suppress("DEPRECATION")
-    val displayRotation = windowManager.defaultDisplay.rotation
+    val displayRotation = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        context.display?.rotation ?: android.view.Surface.ROTATION_0
+    } else {
+        @Suppress("DEPRECATION")
+        (context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
+    }
 
     AndroidView(
         factory = { ctx ->
@@ -712,9 +722,13 @@ fun TimerTopBar(
     }
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val wm = ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
-    @Suppress("DEPRECATION")
-    val previewRotation = when (wm.defaultDisplay.rotation) {
+    val tbRotation = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        ctx.display?.rotation
+    } else {
+        @Suppress("DEPRECATION")
+        (ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
+    }
+    val previewRotation = when (tbRotation) {
         android.view.Surface.ROTATION_90  ->  90f
         android.view.Surface.ROTATION_270 -> -90f
         android.view.Surface.ROTATION_180 -> 180f
@@ -1079,6 +1093,8 @@ fun CompletionDialog(
     AlertDialog(
         onDismissRequest = { },
         containerColor = BgCard,
+        modifier = Modifier.widthIn(max = 480.dp),
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         title = { 
             Text(
                 "✨ ${currentTask?.subject} 과제 완료! ✨", 
