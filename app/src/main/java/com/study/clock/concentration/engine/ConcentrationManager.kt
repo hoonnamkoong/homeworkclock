@@ -22,17 +22,28 @@ enum class GazeState(val score: Int) {
     ABSENT(0)
 }
 
+/** 한 프레임 분석의 최종 산출물: 히스테리시스 적용 상태 + 이동평균 점수. */
+data class ConcentrationFrame(val state: String, val score: Int)
+
 class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val gazeAnalyzer = GazeAnalyzer(config)
 
-    // LLM 토론 합의: O(1) 처리 속도를 보장하는 ArrayDeque 사용 및 동시성 보호를 위한 Lock
+    // O(1) 처리 ArrayDeque + 동시성 보호 Lock
     private val scoreHistory = ArrayDeque<Int>()
     private val lock = Any()
 
+    // 상태 전이 히스테리시스 (dwell-time)
+    private var committedState = "CALIBRATING"
+    private var candidateState = ""
+    private var candidateCount = 0
+
     companion object {
-        private const val MAX_HISTORY_SIZE = 300
+        // 약 6초 윈도우(15fps 기준). 기존 300(20초)은 회복 체감이 느렸음.
+        private const val MAX_HISTORY_SIZE = 90
+        private const val DWELL_FRAMES = 3  // 상태 변경 확정에 필요한 연속 프레임 수
     }
 
+    /** 얼굴 결과를 분석만 한다(점수 누적 없음). 오버라이드는 호출 측에서 적용 후 recordAndAverage. */
     fun processResult(
         result: FaceLandmarkerResult?,
         writingActivity: Float = 0f,
@@ -40,31 +51,70 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         handCentroid: PointF? = null,
         deviceMoving: Boolean = false
     ): GazeResult {
-        val gazeResult = gazeAnalyzer.analyze(result, writingActivity, bodyDetected, handCentroid, deviceMoving)
-        
-        val stateEnum = try {
-            GazeState.valueOf(gazeResult.state)
-        } catch (e: IllegalArgumentException) {
-            GazeState.CALIBRATING
-        }
+        return gazeAnalyzer.analyze(result, writingActivity, bodyDetected, handCentroid, deviceMoving)
+    }
 
-        // 동기화된 안전한 업데이트
-        synchronized(lock) {
-            // ABSENT 상태(부재 중)일 때는 점수 누적을 정지시킴 (타이머 홀드 효과)
-            if (stateEnum != GazeState.ABSENT) {
-                scoreHistory.addLast(stateEnum.score)
-            }
-            
-            while (scoreHistory.size > MAX_HISTORY_SIZE) {
-                scoreHistory.removeFirst()
+    /**
+     * (오버라이드까지 반영된) 최종 상태와 신호로 연속 점수를 산출해 이동평균에 누적.
+     * 히스테리시스로 단일 프레임 깜빡임을 억제하고, 안정화된 상태와 평균 점수를 돌려준다.
+     */
+    fun recordAndAverage(
+        rawState: String,
+        gazeResult: GazeResult,
+        accumulate: Boolean = true
+    ): ConcentrationFrame {
+        val state = smoothState(rawState)
+
+        // ABSENT는 점수 누적 정지(타이머 홀드). accumulate=false는 기기 조정 중 등
+        // 측정 신뢰 불가 구간 → 직전 평균을 끌어내리지 않도록 누적 생략.
+        if (accumulate && state != "ABSENT") {
+            val score = scoreForState(state, gazeResult.engagementQuality)
+            synchronized(lock) {
+                scoreHistory.addLast(score.roundToInt())
+                while (scoreHistory.size > MAX_HISTORY_SIZE) scoreHistory.removeFirst()
             }
         }
-        
-        return gazeResult
+        return ConcentrationFrame(state, getAverageScore())
+    }
+
+    /**
+     * 상태별 점수 밴드 + 연속 품질(0~1)로 0~100 점수 산출.
+     * 이산 enum 고정 점수(100/70/30) 대신 밴드 내에서 연속적으로 변동시켜 양자화 해소.
+     */
+    private fun scoreForState(state: String, quality: Float): Float {
+        val q = quality.coerceIn(0f, 1f)
+        return when (state) {
+            "ABSENT" -> 0f
+            "FALLING_ASLEEP" -> 10f
+            "DROWSY" -> 18f + q * 7f                 // 18~25
+            "DISTRACTED" -> 25f + q * 15f            // 25~40
+            "BALANCED_ADJUSTING" -> 55f + q * 20f    // 55~75
+            "MAINTAINING" -> 60f + q * 15f           // 60~75
+            "CALIBRATING", "ERROR" -> 70f            // 중립
+            "THINKING", "FOCUSED", "ACTIVE_NOTE_TAKING" -> 60f + q * 40f  // 60~100
+            else -> 60f + q * 40f
+        }
+    }
+
+    /** dwell-time 히스테리시스: 새 상태가 DWELL_FRAMES 연속 관측돼야 확정. ABSENT 진입은 즉시(상위에서 이미 디바운스됨). */
+    private fun smoothState(raw: String): String {
+        if (raw == committedState) {
+            candidateState = ""
+            candidateCount = 0
+            return committedState
+        }
+        if (raw == candidateState) candidateCount++ else { candidateState = raw; candidateCount = 1 }
+
+        val needed = if (raw == "ABSENT") 1 else DWELL_FRAMES
+        if (candidateCount >= needed) {
+            committedState = raw
+            candidateState = ""
+            candidateCount = 0
+        }
+        return committedState
     }
 
     fun getAverageScore(): Int {
-        // 안전한 읽기 처리
         synchronized(lock) {
             if (scoreHistory.isEmpty()) return 0
             return scoreHistory.average().roundToInt()
@@ -75,6 +125,9 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         synchronized(lock) {
             scoreHistory.clear()
         }
+        committedState = "CALIBRATING"
+        candidateState = ""
+        candidateCount = 0
         gazeAnalyzer.reset()
     }
 }

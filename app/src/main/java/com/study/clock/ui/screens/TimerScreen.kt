@@ -634,7 +634,7 @@ fun CameraPreview(
     config: com.study.clock.concentration.config.AnalysisConfig = com.study.clock.concentration.config.AnalysisConfig.DEFAULT,
     isLoggingEnabled: Boolean = false,
     previewRotationDegrees: Float = 0f,
-    onConcentrationResult: (com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult?) -> Unit
+    onConcentrationResult: (com.study.clock.ml.ConcentrationOutput) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
@@ -709,7 +709,7 @@ fun TimerTopBar(
     concentrationState: String = "CALIBRATING",
     analysisConfig: com.study.clock.concentration.config.AnalysisConfig = com.study.clock.concentration.config.AnalysisConfig.DEFAULT,
     isLoggingEnabled: Boolean = false,
-    onConcentrationResult: (com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult?) -> Unit = {}
+    onConcentrationResult: (com.study.clock.ml.ConcentrationOutput) -> Unit = {}
 ) {
     val borderColor = when (concentrationState) {
         "FOCUSED" -> FocusGreen

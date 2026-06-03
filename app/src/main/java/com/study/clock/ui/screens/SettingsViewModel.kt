@@ -11,8 +11,6 @@ import com.study.clock.data.ConcentrationDao
 import com.study.clock.data.ConcentrationRecord
 import com.study.clock.data.TelegramService
 import com.study.clock.utils.NotificationHelper
-import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
-import com.study.clock.concentration.engine.ConcentrationManager
 import com.study.clock.concentration.config.AnalysisConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -81,8 +79,7 @@ class SettingsViewModel(
     val isRunning = MutableStateFlow(false)
     val showCompletionDialog = MutableStateFlow(false)
     
-    // 집중도 관련 상태
-    private val concentrationManager = ConcentrationManager(analysisConfig)
+    // 집중도 관련 상태 — 분석/점수는 ConcentrationAnalyzer(단일 진실원)가 산출하고 결과만 수신
     val currentConcentrationState = MutableStateFlow("CALIBRATING")
     val currentConcentrationScore = MutableStateFlow(100)
     
@@ -351,18 +348,17 @@ class SettingsViewModel(
 
 
 
-    fun handleConcentrationResult(result: FaceLandmarkerResult?) {
+    fun handleConcentrationResult(output: com.study.clock.ml.ConcentrationOutput) {
         if (!isRunning.value) return
-        val gazeResult = concentrationManager.processResult(result)
-        currentConcentrationState.value = gazeResult.state
-        currentConcentrationScore.value = concentrationManager.getAverageScore()
+        currentConcentrationState.value = output.state
+        currentConcentrationScore.value = output.score
 
         // 프레임 로그 기록
         if (gazeLoggingEnabled.value) {
             com.study.clock.ml.GazeDataLogger.logFrame(
-                result, 
-                currentConcentrationScore.value, 
-                gazeResult.state
+                output.faceResult,
+                output.score,
+                output.state
             )
         }
     }

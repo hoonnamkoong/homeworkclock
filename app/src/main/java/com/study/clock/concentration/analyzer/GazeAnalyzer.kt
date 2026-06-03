@@ -41,6 +41,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val earWindowMs = 60_000L // 1분 윈도우
     private var blinkCount = 0
     private var lastBlinkTimestamp = 0L
+    private val blinkTimestamps = mutableListOf<Long>()  // 깜빡임 비율(분당) 계산용 60초 윈도우
 
     // --- Dynamic Baseline ---
     private var isCalibrating = true
@@ -69,7 +70,6 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val writingAssessor = WritingAssessor()
     private val pitchYawChangeFilter = PitchYawChangeFilter()
     private val adaptiveCalibration = AdaptiveCalibration()
-    private val concentrationTrendAnalyzer = ConcentrationTrendAnalyzer()
     private val handMovementTracker = HandMovementTracker()
 
     data class GazeData(
@@ -152,7 +152,10 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         if (isClosed && (now - lastBlinkTimestamp > 200)) {
             blinkCount++
             lastBlinkTimestamp = now
+            blinkTimestamps.add(now)
         }
+        // 깜빡임 비율 계산용 60초 윈도우 유지 (size == 분당 깜빡임 횟수)
+        blinkTimestamps.removeAll { now - it > earWindowMs }
 
         // 일시적인 깜빡임 감지용 감김 시작 시간 측정
         if (isClosed) {
@@ -261,12 +264,20 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 다음 유예 버퍼를 위한 상태 캐싱 (보정된 각도인 relativePitch 적용)
         gracePeriodBuffer.cacheValidState(state, relativePitch)
 
-        // === 10. 시간 축 트렌드 분석 (방안 A) ===
-        val stateScore = GazeState.valueOf(state).score
-        val trendAnalysis = concentrationTrendAnalyzer.analyzeScore(stateScore.toFloat(), now)
-
-        // === 11. 손 움직임 품질 분석 (방안 C) ===
+        // === 10. 손 움직임 품질 분석 (방안 C) ===
         val writingQuality = handMovementTracker.getWritingQuality()
+
+        // === 11. 연속 집중도 품질(0~1) 산출 — 이산 상태 점수의 양자화 문제 해결 ===
+        // 시선 안정도/자세 정렬/saccade/깜빡임/필기를 가중 합산. 점수 환산은 ConcentrationManager가 담당.
+        val blinkRate = blinkTimestamps.size.toFloat()  // 분당 깜빡임 횟수
+        val engagementQuality = computeEngagementQuality(
+            sigma = normalizedSigma,
+            saccadeRate = saccadeRate,
+            relYaw = relativeYaw,
+            relPitch = relativePitch,
+            writingQuality = writingQuality,
+            blinkRate = blinkRate
+        )
 
         return GazeResult(
             state = state,
@@ -275,9 +286,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             ear = ear,
             yaw = relativeYaw,
             pitch = relativePitch,
-            trendDirection = trendAnalysis.trendDirection,
-            finalScore = trendAnalysis.finalScore,
-            writingQuality = writingQuality
+            writingQuality = writingQuality,
+            engagementQuality = engagementQuality,
+            blinkRate = blinkRate
         )
     }
 
@@ -451,7 +462,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         gracePeriodBuffer.reset()
         pitchYawChangeFilter.reset()
         handMovementTracker.reset()
-        concentrationTrendAnalyzer.reset()
+        blinkTimestamps.clear()
         eyeClosedStartTime = 0L
         lastValidGazeState = "FOCUSED"
     }
@@ -665,73 +676,33 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     }
 
     /**
-     * 모듈 6: 집중도 시간 축 트렌드 분석기 (방안 A)
-     * 최근 60초 이동평균 vs 5초 순간 점수 비교
-     * 추세: 상승(회복) / 평탄(유지) / 하강(피로)
+     * 연속 집중도 품질(0~1) 산출.
+     * 시선 안정도(35%)·자세 정렬(30%)·saccade 적정성(10%)·깜빡임(10%)·필기(15%)의 가중 합.
+     * 가중치 초기값은 추정치이며 Phase 5(데이터 튜닝)에서 보정 예정.
      */
-    private class ConcentrationTrendAnalyzer {
-        private val scoreHistory = mutableListOf<Pair<Long, Float>>()
-        private val TREND_WINDOW_MS = 60_000L  // 60초
+    private fun computeEngagementQuality(
+        sigma: Float,
+        saccadeRate: Float,
+        relYaw: Float,
+        relPitch: Float,
+        writingQuality: Float,
+        blinkRate: Float
+    ): Float {
+        // 시선 안정도: 흔들림(sigma)이 작을수록 높음
+        val stability = 1f - (sigma / sigmaDistracted).coerceIn(0f, 1f)
+        // 자세 정렬: yaw/pitch가 baseline(0)에 가까울수록 높음
+        val poseDev = ((abs(relYaw) / YAW_DISTRACTED_THRESHOLD) +
+                       (abs(relPitch) / PITCH_LOOKING_PHONE_THRESHOLD)) / 2f
+        val pose = 1f - poseDev.coerceIn(0f, 1f)
+        // saccade: 독서 수준(~2/s 이하)은 정상, 과도하면 감점
+        val saccade = if (saccadeRate <= 2f) 1f else (1f - (saccadeRate - 2f) / 3f).coerceIn(0f, 1f)
+        // 깜빡임: 분당 20회 이하 정상, 초과 시 피로로 간주해 감점
+        val blink = if (blinkRate <= 20f) 1f else (1f - (blinkRate - 20f) / 30f).coerceIn(0.2f, 1f)
+        val writing = writingQuality.coerceIn(0f, 1f)
 
-        fun analyzeScore(currentScore: Float, timestamp: Long): TrendAnalysis {
-            scoreHistory.add(timestamp to currentScore)
-            scoreHistory.removeAll { timestamp - it.first > TREND_WINDOW_MS }
-
-            // 최근 60초 이동평균
-            val trend60s = if (scoreHistory.isNotEmpty()) {
-                scoreHistory.map { it.second }.average().toFloat()
-            } else {
-                currentScore
-            }
-
-            // 최근 5초 순간 점수
-            val recentScores = scoreHistory.filter { timestamp - it.first <= 5000L }
-            val trend5s = if (recentScores.isNotEmpty()) {
-                recentScores.map { it.second }.average().toFloat()
-            } else {
-                currentScore
-            }
-
-            // 추세 판정: 기울기 계산
-            val trendSlope = if (scoreHistory.size >= 2) {
-                val oldest = scoreHistory.first()
-                val newest = scoreHistory.last()
-                val timeDiffMs = newest.first - oldest.first
-                if (timeDiffMs > 0) {
-                    (newest.second - oldest.second) / (timeDiffMs / 1000f)
-                } else 0f
-            } else 0f
-
-            val trendDirection = when {
-                trendSlope > 0.5f -> "RECOVERING"  // 상승 (회복 중)
-                trendSlope > -0.5f -> "STABLE"     // 평탄 (정상)
-                else -> "FATIGUING"                // 하강 (피로)
-            }
-
-            // 추세 계수 적용
-            val trendCoefficient = when {
-                trendSlope > 0.5f -> 0.1f   // 상승 추세: +10%
-                trendSlope > -0.5f -> 0f    // 평탄: ±0%
-                else -> -0.15f               // 하강 추세: -15%
-            }
-
-            val finalScore = (currentScore * (1.0f + trendCoefficient)).coerceIn(0f, 100f)
-
-            return TrendAnalysis(currentScore, trend5s, trend60s, trendDirection, finalScore)
-        }
-
-        fun reset() {
-            scoreHistory.clear()
-        }
+        return (stability * 0.35f + pose * 0.30f + saccade * 0.10f +
+                blink * 0.10f + writing * 0.15f).coerceIn(0f, 1f)
     }
-
-    data class TrendAnalysis(
-        val instantScore: Float,
-        val trend5s: Float,
-        val trend60s: Float,
-        val trendDirection: String,
-        val finalScore: Float
-    )
 
     /**
      * 모듈 7: 손 움직임 추적기 (방안 C, 펜 중심)
@@ -870,7 +841,7 @@ data class GazeResult(
     val ear: Float = 0f,
     val yaw: Float = 0f,
     val pitch: Float = 0f,
-    val trendDirection: String? = null,  // 상승/평탄/하강
-    val finalScore: Float? = null,       // 추세 반영 최종 점수
-    val writingQuality: Float = 0f       // 손 움직임 품질 (0-1)
+    val writingQuality: Float = 0f,      // 손 움직임 품질 (0-1)
+    val engagementQuality: Float = 0f,   // 연속 집중도 품질 (0-1) — 점수 환산의 입력
+    val blinkRate: Float = 0f            // 분당 깜빡임 횟수
 )
