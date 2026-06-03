@@ -123,12 +123,12 @@ fun TimerScreen(
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 좌측 컨트롤 패널 (과제 정보, 카메라 프리뷰, 제어 버튼)
+                    // 좌측 컨트롤 패널 (과제 정보, 과제 큐, 제어 버튼)
                     Column(
                         modifier = Modifier
                             .weight(1.2f)
                             .fillMaxHeight(),
-                        verticalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         // 1. 가로형 컴팩트 TopBar 카드
                         val borderColor = when (concentrationState) {
@@ -232,9 +232,67 @@ fun TimerScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        // 2. 과제 큐 리스트 (남은 과목 미리보기)
+                        if (tasks.isNotEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                tasks.forEachIndexed { index, task ->
+                                    val isDone = index < currentIndex
+                                    val isCurrent = index == currentIndex
+                                    val subjectColors = mapOf(
+                                        "수학" to SubjectMath, "영어" to SubjectEng,
+                                        "국어" to SubjectKor, "과학" to SubjectSci, "사회" to SubjectSoc
+                                    )
+                                    val taskColor = subjectColors[task.subject] ?: FocusGray
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                when {
+                                                    isCurrent -> taskColor.copy(alpha = 0.18f)
+                                                    isDone -> BgCardElevated.copy(alpha = 0.4f)
+                                                    else -> Color.Transparent
+                                                }
+                                            )
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (isDone) FocusGray else taskColor)
+                                        )
+                                        Text(
+                                            text = task.subject,
+                                            color = if (isDone) TextSecondary.copy(alpha = 0.5f) else if (isCurrent) taskColor else TextSecondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        val taskMin = task.totalSeconds / 60
+                                        Text(
+                                            text = "${taskMin}분",
+                                            color = if (isDone) TextSecondary.copy(alpha = 0.4f) else TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        if (isDone) {
+                                            Text("✓", color = AccentGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
-                        // 2. 가로 최적화 프리미엄 버튼 패널
+                        // 3. 가로 최적화 프리미엄 버튼 패널
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
