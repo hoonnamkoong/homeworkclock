@@ -31,7 +31,12 @@ class TelegramService(private val scriptUrl: String) {
                 while (response.isRedirect && redirectCount < 5) {
                     val location = response.header("Location") ?: break
                     response.close()
-                    response = chain.proceed(request.newBuilder().url(location).build())
+                    // GAS는 doPost 처리 후 302로 결과(googleusercontent)로 리다이렉트한다.
+                    // 표준 302 동작대로 GET으로 따라가야 한다. POST 메서드/본문을 유지하면
+                    // 결과 서버가 거부해 사진(POST) 전송만 실패한다(메시지 GET은 영향 없음).
+                    response = chain.proceed(
+                        request.newBuilder().url(location).get().build()
+                    )
                     redirectCount++
                 }
                 response
