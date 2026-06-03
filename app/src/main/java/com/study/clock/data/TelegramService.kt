@@ -3,10 +3,14 @@ package com.study.clock.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import okhttp3.MediaType
+import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.Retrofit
 import retrofit2.converter.scalars.ScalarsConverterFactory
+import retrofit2.http.Body
 import retrofit2.http.GET
+import retrofit2.http.POST
 import retrofit2.http.Query
 import retrofit2.http.Url
 
@@ -18,8 +22,20 @@ class TelegramService(private val scriptUrl: String) {
 
     private val api: TelegramApi by lazy {
         val okHttpClient = okhttp3.OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                var response = chain.proceed(request)
+                var redirectCount = 0
+                while (response.isRedirect && redirectCount < 5) {
+                    val location = response.header("Location") ?: break
+                    response.close()
+                    response = chain.proceed(request.newBuilder().url(location).build())
+                    redirectCount++
+                }
+                response
+            }
             .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .build()
@@ -111,6 +127,39 @@ class TelegramService(private val scriptUrl: String) {
             } else ApiResponse(false, "http_error_${response.code()}")
         } catch (e: Exception) {
             e.printStackTrace()
+            ApiResponse(false, "network_error")
+        }
+    }
+
+    /**
+     * 차트 이미지를 base64로 인코딩하여 GAS doPost로 전송합니다.
+     */
+    suspend fun sendPhotoToTarget(chatId: String, caption: String, jpegBytes: ByteArray): ApiResponse = withContext(Dispatchers.IO) {
+        try {
+            val base64 = android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
+            android.util.Log.d("TelegramService", "sendPhoto: chatId=$chatId, imageSize=${jpegBytes.size}B, base64Len=${base64.length}")
+            val json = org.json.JSONObject().apply {
+                put("action", "sendPhoto")
+                put("chatId", chatId)
+                put("caption", caption)
+                put("imageData", base64)
+            }
+            val mediaType = MediaType.parse("application/json")
+            val body = RequestBody.create(mediaType, json.toString())
+            val response = api.sendPhotoToTarget(url = scriptUrl, body = body)
+            android.util.Log.d("TelegramService", "sendPhoto HTTP ${response.code()}: isSuccessful=${response.isSuccessful}")
+            if (response.isSuccessful) {
+                val resBody = response.body()
+                android.util.Log.d("TelegramService", "sendPhoto body: $resBody")
+                if (resBody == null) return@withContext ApiResponse(false, "empty_body")
+                val resJson = org.json.JSONObject(resBody)
+                ApiResponse(resJson.optBoolean("success"), resJson.optString("error").ifEmpty { null })
+            } else {
+                android.util.Log.e("TelegramService", "sendPhoto 실패: HTTP ${response.code()}, body=${response.errorBody()?.string()}")
+                ApiResponse(false, "http_error_${response.code()}")
+            }
+        } catch (e: Exception) {
+            android.util.Log.e("TelegramService", "sendPhoto 예외", e)
             ApiResponse(false, "network_error")
         }
     }
@@ -209,6 +258,12 @@ interface TelegramApi {
         @Url url: String,
         @Query("action") action: String = "getConnections",
         @Query("studentId") studentId: String
+    ): Response<String>
+
+    @POST
+    suspend fun sendPhotoToTarget(
+        @Url url: String,
+        @Body body: okhttp3.RequestBody
     ): Response<String>
 }
 

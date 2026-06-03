@@ -370,10 +370,10 @@ fun HistoryScreen(
                 }
             }
 
-            // 3. 상세 기록 리스트
+            // 3. 오늘의 학습 기록 리스트
             item {
                 Text(
-                    "상세 기록",
+                    "오늘의 학습 기록",
                     color = TextSecondary,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
@@ -665,18 +665,29 @@ private fun ConcentrationChart(points: List<ChartPoint>) {
 fun RecordItem(record: ConcentrationRecord) {
     val dateFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     val dateStr = dateFormat.format(Date(record.timestamp))
-    
-    val chartPoints: List<Int> = try {
-        val type = object : TypeToken<List<Int>>() {}.type
-        Gson().fromJson(record.chartData, type) ?: emptyList()
-    } catch(e: Exception) { emptyList() }
-    
+
+    val chartPoints: List<Int> = remember(record.chartData) {
+        try {
+            val type = object : TypeToken<List<Int>>() {}.type
+            Gson().fromJson(record.chartData, type) ?: emptyList()
+        } catch (e: Exception) { emptyList() }
+    }
+
     val totalSeconds = record.focusedSeconds + record.distractedSeconds + record.absentSeconds
-    
+    var expanded by remember { mutableStateOf(false) }
+
+    val scoreColor = when {
+        record.score >= 80 -> FocusGreen
+        record.score >= 60 -> FocusYellow
+        else -> FocusRed
+    }
+
     Surface(
         color = BgCardElevated,
         shape = RoundedCornerShape(32.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = chartPoints.isNotEmpty()) { expanded = !expanded }
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
             Row(
@@ -687,54 +698,164 @@ fun RecordItem(record: ConcentrationRecord) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(record.subject, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .background(BgCard, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(record.category, color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
-                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(dateStr, color = TextSecondary, fontSize = 11.sp)
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "실제 숙제: ${totalSeconds / 60}분 | 부재: ${record.absentSeconds / 60}분", 
-                        color = TextSecondary, 
+                        text = "실제 숙제: ${totalSeconds / 60}분 | 부재: ${record.absentSeconds / 60}분",
+                        color = TextSecondary,
                         fontSize = 12.sp
                     )
                 }
-
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val scoreColor = when {
-                        record.score >= 80 -> FocusGreen
-                        record.score >= 60 -> FocusYellow
-                        else -> FocusRed
-                    }
                     Text("${record.score}점", color = scoreColor, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .background(scoreColor, CircleShape)
-                    )
+                    Box(modifier = Modifier.size(12.dp).background(scoreColor, CircleShape))
                 }
             }
-            
-            // Mini chart
+
+            // 축소 미니 차트 (항상 표시)
             if (chartPoints.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(16.dp))
-                Canvas(modifier = Modifier.fillMaxWidth().height(40.dp)) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Canvas(modifier = Modifier.fillMaxWidth().height(32.dp)) {
                     val w = size.width
                     val h = size.height
                     val step = w / (chartPoints.size - 1).coerceAtLeast(1)
                     val path = Path()
-                    chartPoints.forEachIndexed { index, score ->
-                        val x = index * step
-                        val y = h - ((score / 100f) * h)
-                        if (index == 0) path.moveTo(x, y)
-                        else path.lineTo(x, y)
+                    chartPoints.forEachIndexed { i, score ->
+                        val x = i * step
+                        val y = h - (score / 100f) * h
+                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                     }
-                    drawPath(path, AccentGreen, style = Stroke(width = 3f, cap = StrokeCap.Round))
+                    drawPath(path, Color(0xFF5B6CF9), style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+                }
+            }
+
+            // 확장 상세 차트
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(),
+                exit = shrinkVertically()
+            ) {
+                Column {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text("세션 집중도 변화", color = TextSecondary, fontSize = 11.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 포인트 수 → 총 공부시간(초) 역산 (30초 간격 샘플)
+                    val totalStudySec = chartPoints.size * 30
+                    // X축 레이블 간격: 총 시간에 따라 자동 결정 (분 단위)
+                    val labelIntervalMin = when {
+                        totalStudySec <= 20 * 60  ->  5   // ~20분: 5분 간격
+                        totalStudySec <= 45 * 60  -> 10   // ~45분: 10분 간격
+                        totalStudySec <= 90 * 60  -> 15   // ~90분: 15분 간격
+                        else                      -> 20
+                    }
+                    val labelIntervalPts = labelIntervalMin * 60 / 30 // 포인트 기준 간격
+
+                    val textPaint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.parseColor("#7A7067")
+                        textSize = 28f
+                        textAlign = android.graphics.Paint.Align.CENTER
+                    }
+
+                    Canvas(modifier = Modifier.fillMaxWidth().height(160.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val paddingL = 52f  // Y축 레이블 공간
+                        val paddingB = 30f
+                        val chartW = w - paddingL
+                        val chartH = h - paddingB
+                        val n = chartPoints.size
+                        val step = if (n > 1) chartW / (n - 1) else chartW
+
+                        val chartLineColor = Color(0xFF5B6CF9)
+                        val yLabelPaint = android.graphics.Paint().apply {
+                            color = android.graphics.Color.parseColor("#9E94B0")
+                            textSize = 26f
+                            textAlign = android.graphics.Paint.Align.RIGHT
+                        }
+
+                        // 가이드 라인 + Y축 레이블
+                        listOf(0f to "0", 0.5f to "50", 1f to "100").forEach { (ratio, label) ->
+                            val y = chartH * (1f - ratio)
+                            drawLine(
+                                color = Color(0xFFE0DBF0),
+                                start = Offset(paddingL, y),
+                                end = Offset(w, y),
+                                strokeWidth = 1.2f
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                label, paddingL - 6f, y + 9f, yLabelPaint
+                            )
+                        }
+
+                        if (n > 0) {
+                            val coords = chartPoints.mapIndexed { i, score ->
+                                val x = paddingL + i * step
+                                val y = chartH - (score / 100f) * chartH
+                                Offset(x, y)
+                            }
+
+                            // 그라데이션 영역
+                            val area = Path().apply {
+                                moveTo(coords.first().x, chartH)
+                                lineTo(coords.first().x, coords.first().y)
+                                for (i in 1 until coords.size) {
+                                    val p = coords[i - 1]; val c = coords[i]
+                                    val cpx = (p.x + c.x) / 2f
+                                    cubicTo(cpx, p.y, cpx, c.y, c.x, c.y)
+                                }
+                                lineTo(coords.last().x, chartH)
+                                close()
+                            }
+                            drawPath(
+                                area,
+                                brush = Brush.verticalGradient(
+                                    listOf(Color(0xFF5B6CF9).copy(alpha = 0.20f), Color.Transparent),
+                                    startY = 0f, endY = chartH
+                                )
+                            )
+
+                            // 곡선 라인
+                            val line = Path().apply {
+                                moveTo(coords.first().x, coords.first().y)
+                                for (i in 1 until coords.size) {
+                                    val p = coords[i - 1]; val c = coords[i]
+                                    val cpx = (p.x + c.x) / 2f
+                                    cubicTo(cpx, p.y, cpx, c.y, c.x, c.y)
+                                }
+                            }
+                            drawPath(line, chartLineColor, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+
+                            // 데이터 포인트 원
+                            val showEvery = when { n <= 10 -> 1; n <= 20 -> 2; else -> 3 }
+                            coords.forEachIndexed { i, pt ->
+                                if (i == 0 || i == n - 1 || i % showEvery == 0) {
+                                    drawCircle(Color.White, radius = 6f, center = pt)
+                                    drawCircle(chartLineColor, radius = 4f, center = pt)
+                                }
+                            }
+
+                            // X축 시간 레이블
+                            chartPoints.indices
+                                .filter { it == 0 || it % labelIntervalPts == 0 || it == n - 1 }
+                                .forEach { i ->
+                                    val elapsedMin = (i * 30) / 60
+                                    val x = paddingL + i * step
+                                    drawContext.canvas.nativeCanvas.drawText(
+                                        "${elapsedMin}분", x, h - 4f, textPaint
+                                    )
+                                    drawLine(
+                                        color = Color(0xFFD0CCC8),
+                                        start = Offset(x, chartH),
+                                        end = Offset(x, chartH + 5f),
+                                        strokeWidth = 1.5f
+                                    )
+                                }
+                        }
+                    }
                 }
             }
         }

@@ -25,11 +25,25 @@ class TelegramShareManager(
     val connectionsConfig = repository.connectionsConfig.stateIn(coroutineScope, SharingStarted.Eagerly, emptyList())
     
     val pendingTargetName = MutableStateFlow("이름 없음")
+    val pendingTimerEnabled = MutableStateFlow(true)
+    val pendingFocusEnabled = MutableStateFlow(true)
     val connections = MutableStateFlow<List<String>>(emptyList())
     val isLoading = MutableStateFlow(false)
- 
+    val myName = repository.myName.stateIn(coroutineScope, SharingStarted.Eagerly, "")
+
     private var _telegramService: TelegramService? = null
     private var pairingJob: Job? = null
+
+    init {
+        // 저장된 pairingCode가 있으면 앱 재시작 시 자동으로 폴링 재개 (버그 1 수정)
+        coroutineScope.launch {
+            val code = repository.pairingCode.first()
+            if (code.isNotEmpty()) {
+                pairingStatus.value = PairingState.PENDING
+                startPairingPolling()
+            }
+        }
+    }
 
     private fun getTelegramService(): TelegramService? {
         val url = scriptUrl.value
@@ -64,7 +78,7 @@ class TelegramShareManager(
                 if (!exists) {
                     val autoConfig = ConnectionConfig(
                         chatId = chatId,
-                        name = "부모님",
+                        name = pendingTargetName.value.ifEmpty { "알 수 없음" },
                         timerEnabled = true,
                         focusEnabled = true,
                         isBlocked = false
@@ -117,32 +131,50 @@ class TelegramShareManager(
             } else {
                 pairingCode.value
             }
+            val sId = if (studentId.value.isEmpty()) {
+                repository.studentId.first { it.isNotEmpty() }
+            } else {
+                studentId.value
+            }
             val service = TelegramService(url)
+            // 폴링 시작 시점의 연결 목록 스냅샷 (새 연결 감지용)
+            val initialChatIds = connectionsConfig.value.map { it.chatId }.toSet()
+
             for (i in 0 until 60) { // 5분간 (5초 x 60회)
+                // 방법 1: checkPairing API로 확인
                 val result = service.checkPairing(code)
                 if (result.status == "connected" && result.chatId.isNotEmpty()) {
-                    repository.saveParentChatId(result.chatId)
-                    
-                    // 신규 연결된 대상을 입력했던 이름과 함께 로컬 설정에 매핑해서 저장
-                    val newConfig = ConnectionConfig(
-                        chatId = result.chatId,
-                        name = pendingTargetName.value,
-                        timerEnabled = true,
-                        focusEnabled = true,
-                        isBlocked = false
-                    )
-                    repository.saveConnectionConfig(newConfig)
-                    
-                    pairingStatus.value = PairingState.CONNECTED
-                    fetchConnections()
+                    onConnectionEstablished(result.chatId)
+                    break
+                }
+                // 방법 2 (폴백): getConnections로 새 chatId 직접 감지
+                val currentChatIds = service.getConnections(sId).toSet()
+                val newChatId = (currentChatIds - initialChatIds).firstOrNull()
+                if (newChatId != null) {
+                    onConnectionEstablished(newChatId)
                     break
                 }
                 delay(5000)
             }
             if (pairingStatus.value == PairingState.PENDING) {
-                pairingStatus.value = PairingState.TIMEOUT // 타임아웃
+                pairingStatus.value = PairingState.TIMEOUT
             }
         }
+    }
+
+    private suspend fun onConnectionEstablished(chatId: String) {
+        repository.saveParentChatId(chatId)
+        repository.clearPairingCode()
+        val newConfig = ConnectionConfig(
+            chatId = chatId,
+            name = pendingTargetName.value,
+            timerEnabled = pendingTimerEnabled.value,
+            focusEnabled = pendingFocusEnabled.value,
+            isBlocked = false
+        )
+        repository.saveConnectionConfig(newConfig)
+        pairingStatus.value = PairingState.CONNECTED
+        fetchConnections()
     }
 
     fun disconnectParent() {
@@ -157,15 +189,125 @@ class TelegramShareManager(
         coroutineScope.launch(Dispatchers.IO) {
             val service = getTelegramService()
             if (service == null) return@launch
-            
+            val name = myName.value
+            val finalMessage = if (name.isNotEmpty()) "${name}님이 $message" else message
+
             connectionsConfig.value.forEach { config ->
                 if (!config.isBlocked && config.timerEnabled) {
                     try {
-                        val response = service.sendMessageToTarget(studentId.value, config.chatId, message)
+                        val response = service.sendMessageToTarget(studentId.value, config.chatId, finalMessage)
                         if (!response.success && response.error == "blocked_by_user") {
                             saveConnectionConfig(config.copy(isBlocked = true))
                         }
                     } catch (e: Exception) { e.printStackTrace() }
+                }
+            }
+        }
+    }
+
+    fun sendStudyReport(
+        subject: String,
+        score: Int,
+        totalSeconds: Long,
+        focusedSeconds: Long,
+        absentSeconds: Long,
+        chartData: List<Int>
+    ) {
+        coroutineScope.launch(Dispatchers.IO) {
+            val service = getTelegramService() ?: return@launch
+
+            val totalMin = totalSeconds / 60
+            val absentMin = absentSeconds / 60
+            val endurancePct = if (totalSeconds > 0)
+                ((focusedSeconds.toFloat() / totalSeconds) * 100).toInt() else 0
+            val scoreEmoji = when {
+                score >= 80 -> "🟢"; score >= 60 -> "🟡"; else -> "🔴"
+            }
+            val caption = "$scoreEmoji $subject ${totalMin}분  |  몰입도 ${score}점  |  착석 ${endurancePct}%  |  부재 ${absentMin}분"
+
+            val jpegBytes = com.study.clock.utils.ChartImageRenderer.render(
+                chartData = chartData,
+                subject = subject,
+                score = score,
+                totalSeconds = totalSeconds,
+                focusedSeconds = focusedSeconds,
+                absentSeconds = absentSeconds
+            )
+
+            connectionsConfig.value.forEach { config ->
+                if (!config.isBlocked && config.timerEnabled && config.focusEnabled) {
+                    try {
+                        val response = service.sendPhotoToTarget(config.chatId, caption, jpegBytes)
+                        if (!response.success && response.error == "blocked_by_user") {
+                            saveConnectionConfig(config.copy(isBlocked = true))
+                        }
+                    } catch (e: Exception) { e.printStackTrace() }
+                }
+            }
+        }
+    }
+
+    fun sendCompletionAndReport(
+        subject: String,
+        actualSeconds: Long,
+        score: Int,
+        focusedSeconds: Long,
+        absentSeconds: Long,
+        chartData: List<Int>
+    ) {
+        coroutineScope.launch(Dispatchers.IO) {
+            val service = getTelegramService() ?: return@launch
+
+            val actualMin = actualSeconds / 60
+            val absentMin = absentSeconds / 60
+
+            val scoreEmoji = when {
+                score >= 80 -> "🟢"; score >= 60 -> "🟡"; else -> "🔴"
+            }
+            val caption = "$scoreEmoji $subject ${actualMin}분 | 몰입도 ${score}점 | 부재 ${absentMin}분"
+
+            val jpegBytes = try {
+                com.study.clock.utils.ChartImageRenderer.render(
+                    chartData = chartData,
+                    subject = subject,
+                    score = score,
+                    totalSeconds = actualSeconds,
+                    focusedSeconds = focusedSeconds,
+                    absentSeconds = absentSeconds
+                )
+            } catch (e: Exception) {
+                android.util.Log.e("TelegramShare", "차트 렌더링 실패", e)
+                null
+            }
+
+            connectionsConfig.value.forEach { config ->
+                if (config.isBlocked) return@forEach
+                try {
+                    if (jpegBytes != null && config.focusEnabled) {
+                        // 차트 이미지 + 캡션으로 한 번에 전송
+                        val resp = service.sendPhotoToTarget(config.chatId, caption, jpegBytes)
+                        android.util.Log.d("TelegramShare", "sendPhoto(${config.chatId}): success=${resp.success}, error=${resp.error}")
+                        if (!resp.success) {
+                            if (resp.error == "blocked_by_user") {
+                                saveConnectionConfig(config.copy(isBlocked = true))
+                                return@forEach
+                            }
+                            // 사진 전송 실패 시 텍스트로 폴백 (timerEnabled인 경우)
+                            if (config.timerEnabled) {
+                                val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n💤 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
+                                service.sendMessageToTarget(studentId.value, config.chatId, reportText)
+                            }
+                        }
+                    } else if (config.timerEnabled) {
+                        // focusEnabled 꺼져 있거나 렌더 실패 시 텍스트만 전송
+                        val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n💤 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
+                        val resp = service.sendMessageToTarget(studentId.value, config.chatId, reportText)
+                        if (!resp.success && resp.error == "blocked_by_user") {
+                            saveConnectionConfig(config.copy(isBlocked = true))
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.e("TelegramShare", "전송 실패(${config.chatId})", e)
                 }
             }
         }
@@ -191,7 +333,18 @@ class TelegramShareManager(
 
     fun getPairingDeepLink(): String {
         val code = pairingCode.value
-        return "https://t.me/homeworkclock_telegrambot?start=$code"
+        return "https://t.me/studyclocktg_bot?start=$code"
+    }
+
+    fun cancelPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        coroutineScope.launch { repository.clearPairingCode() }
+        pairingStatus.value = PairingState.IDLE
+    }
+
+    fun saveMyName(name: String) {
+        coroutineScope.launch { repository.saveMyName(name) }
     }
 
     fun saveConnectionConfig(config: ConnectionConfig) {
@@ -203,6 +356,7 @@ class TelegramShareManager(
     fun removeConnectionConfig(chatId: String) {
         coroutineScope.launch {
             repository.removeConnectionConfig(chatId)
+            connections.value = connections.value.filter { it != chatId }
             withContext(Dispatchers.IO) {
                 try {
                     getTelegramService()?.removeConnection(studentId.value, chatId)

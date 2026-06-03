@@ -36,29 +36,197 @@ object GazeDataLogger {
         }
     }
 
-    /** 저장된 ZIP 파일 목록 반환 */
+    /** 저장된 세션 디렉토리 목록 반환 (날짜 폴더 하위의 session_xxx 폴더들) */
     fun getSavedFiles(context: Context): List<File> {
         val dir = getLogsDir(context)
         val dateDirs = dir.listFiles { f -> f.isDirectory } ?: emptyArray()
-        return dateDirs.flatMap { it.listFiles()?.toList() ?: emptyList() }.sortedByDescending { it.lastModified() }
+        return dateDirs
+            .flatMap { dateDir -> dateDir.listFiles { f -> f.isDirectory }?.toList() ?: emptyList() }
+            .sortedByDescending { it.lastModified() }
     }
 
-    /** 특정 ZIP 파일을 안드로이드 공유 인텐트로 내보내기 */
-    fun shareFile(context: Context, file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/zip"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /** 디렉토리 안의 로그 파일 수집 (JSON + JPEG) */
+    private fun collectLogFiles(dir: File): List<File> {
+        val results = mutableListOf<File>()
+        dir.walkTopDown().forEach { file ->
+            if (file.isFile && (file.extension == "json" || file.extension == "jpg")) {
+                results.add(file)
             }
-            context.startActivity(Intent.createChooser(intent, "집중도 로그 내보내기").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-        } catch (e: Exception) {
-            android.util.Log.e("GazeDataLogger", "파일 공유 실패", e)
-            Toast.makeText(context, "⚠️ 파일 공유 중 오류: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+        }
+        return results
+    }
+
+    /** 파일 목록을 하나의 ZIP으로 묶기 */
+    private fun zipFiles(files: List<File>, rootDir: File, zipFile: File) {
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
+            for (file in files) {
+                val entryName = file.relativeTo(rootDir).path
+                zos.putNextEntry(ZipEntry(entryName))
+                file.inputStream().use { it.copyTo(zos) }
+                zos.closeEntry()
+            }
+        }
+    }
+
+    /** 모든 날짜의 로그(JSON + JPEG)를 하나의 ZIP으로 묶어 즉시 공유 */
+    fun shareAllJsonFiles(context: Context) {
+        val logsDir = getLogsDir(context)
+        ioExecutor.execute {
+            try {
+                val allFiles = collectLogFiles(logsDir)
+
+                if (allFiles.isEmpty()) {
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(context, "저장된 로그 파일이 없습니다.", Toast.LENGTH_SHORT).show()
+                    }
+                    return@execute
+                }
+
+                val zipFile = File(context.cacheDir, "gaze_all_logs_${System.currentTimeMillis()}.zip")
+                if (zipFile.exists()) zipFile.delete()
+                zipFiles(allFiles, logsDir, zipFile)
+
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zipFile)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "집중도 로그 전체 내보내기").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (e: Exception) {
+                        android.util.Log.e("GazeDataLogger", "공유 실패", e)
+                        Toast.makeText(context, "⚠️ 공유 중 오류: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("GazeDataLogger", "압축 실패", e)
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "⚠️ 압축 중 오류: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** 선택된 복수의 세션 디렉토리를 하나의 ZIP으로 묶어 공유 */
+    fun shareMultipleSessions(context: Context, sessions: List<File>) {
+        if (sessions.isEmpty()) return
+        val logsDir = getLogsDir(context)
+        ioExecutor.execute {
+            try {
+                val allFiles = sessions.flatMap { collectLogFiles(it) }
+                if (allFiles.isEmpty()) {
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(context, "공유할 파일이 없습니다.", Toast.LENGTH_SHORT).show()
+                    }
+                    return@execute
+                }
+                val zipFile = File(context.cacheDir, "gaze_selected_${System.currentTimeMillis()}.zip")
+                if (zipFile.exists()) zipFile.delete()
+                zipFiles(allFiles, logsDir, zipFile)
+
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zipFile)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "집중도 로그 내보내기").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "⚠️ 공유 중 오류: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("GazeDataLogger", "압축 실패", e)
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "⚠️ 압축 중 오류: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** 날짜 디렉토리를 선택하면 JSON + JPEG를 ZIP으로 묶어 공유 */
+    fun shareFile(context: Context, file: File) {
+        ioExecutor.execute {
+            try {
+                val logFiles = if (file.isDirectory) collectLogFiles(file) else listOf(file)
+                if (logFiles.isEmpty()) {
+                    Handler(Looper.getMainLooper()).post {
+                        Toast.makeText(context, "공유할 로그 파일이 없습니다.", Toast.LENGTH_SHORT).show()
+                    }
+                    return@execute
+                }
+
+                val zipFile = File(context.cacheDir, "gaze_logs_${System.currentTimeMillis()}.zip")
+                if (zipFile.exists()) zipFile.delete()
+                zipFiles(logFiles, file, zipFile)
+
+                Handler(Looper.getMainLooper()).post {
+                    try {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", zipFile)
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(intent, "집중도 로그 내보내기").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } catch (e: Exception) {
+                        android.util.Log.e("GazeDataLogger", "공유 실패", e)
+                        Toast.makeText(context, "⚠️ 공유 중 오류: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("GazeDataLogger", "압축 실패", e)
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "⚠️ 압축 중 오류: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** 저장된 모든 로그 파일 삭제 */
+    fun deleteAllLogs(context: Context) {
+        val logsDir = getLogsDir(context)
+        ioExecutor.execute {
+            try {
+                logsDir.listFiles()?.forEach { it.deleteRecursively() }
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "로그 파일이 모두 삭제되었습니다.", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "삭제 실패: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    /** 선택된 세션 디렉토리들 삭제 */
+    fun deleteMultipleSessions(context: Context, sessions: List<File>) {
+        if (sessions.isEmpty()) return
+        ioExecutor.execute {
+            try {
+                sessions.forEach { it.deleteRecursively() }
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "${sessions.size}개 세션이 삭제되었습니다.", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "삭제 실패: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -75,20 +243,20 @@ object GazeDataLogger {
         ioExecutor.execute {
             try {
                 val zipsToShare = mutableListOf<File>()
-                for (dateDir in dateDirs) {
-                    val zipFile = File(context.cacheDir, "gaze_logs_.zip")
+                for ((index, dateDir) in dateDirs.withIndex()) {
+                    val zipFile = File(context.cacheDir, "gaze_logs_${index}.zip")
                     if (zipFile.exists()) zipFile.delete()
                     zipFolder(dateDir, zipFile)
                     zipsToShare.add(zipFile)
                 }
-                
+
                 android.os.Handler(Looper.getMainLooper()).post {
                     try {
                         if (zipsToShare.size == 1) {
                             shareFile(context, zipsToShare.first())
                         } else {
                             val uris = ArrayList(zipsToShare.map {
-                                FileProvider.getUriForFile(context, ".fileprovider", it)
+                                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
                             })
                             val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                                 type = "application/zip"
@@ -101,11 +269,14 @@ object GazeDataLogger {
                             })
                         }
                     } catch (e: Exception) {
-                        Toast.makeText(context, "공유 실패: ", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "공유 실패: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 android.util.Log.e("GazeDataLogger", "압축 실패", e)
+                Handler(Looper.getMainLooper()).post {
+                    Toast.makeText(context, "압축 실패: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
             }
         }
     }

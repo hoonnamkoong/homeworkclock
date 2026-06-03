@@ -147,6 +147,17 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                        val logCtx = androidx.compose.ui.platform.LocalContext.current
+                        OutlinedButton(
+                            onClick = { com.study.clock.ml.GazeDataLogger.deleteAllLogs(logCtx) },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = FocusRed),
+                            border = ButtonDefaults.outlinedButtonBorder.copy(brush = androidx.compose.ui.graphics.SolidColor(FocusRed)),
+                            shape = RoundedCornerShape(32.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(vertical = 10.dp)
+                        ) {
+                            Text("로그 파일 전체 삭제", fontSize = 13.sp, color = FocusRed)
+                        }
                     }
                 }
 
@@ -305,7 +316,7 @@ fun ParentConnectDialog(
             } else if (pairingStatus == PairingState.PENDING) {
                 TextButton(onClick = {
                     val link = viewModel.getPairingDeepLink()
-                    val shareText = "\uD83D\uDCDA 숙제시계 알림을 받으시려면 아래 링크를 눌러주세요!\n$link"
+                    val shareText = "\uD83D\uDCDA Study Timer 알림을 받으시려면 아래 링크를 눌러주세요!\n$link"
                     val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                         type = "text/plain"
                         putExtra(android.content.Intent.EXTRA_TEXT, shareText)

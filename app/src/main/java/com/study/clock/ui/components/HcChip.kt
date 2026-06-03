@@ -11,7 +11,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -33,11 +32,9 @@ fun HcChip(
     val borderColor = if (selected) selectedColor else BgCardElevated
     val textColor = if (selected) selectedColor else TextSecondary
     val textWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-    val elevation = if (selected) 4.dp else 0.dp
 
     Box(
         modifier = modifier
-            .shadow(elevation = elevation, shape = RoundedCornerShape(12.dp))
             .clip(RoundedCornerShape(12.dp))
             .background(backgroundColor)
             .border(borderWidth, borderColor, RoundedCornerShape(12.dp))

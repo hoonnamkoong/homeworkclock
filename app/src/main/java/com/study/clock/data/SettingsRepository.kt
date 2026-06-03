@@ -16,6 +16,7 @@ class SettingsRepository(val context: Context) {
     private val STUDENT_ID = stringPreferencesKey("student_id")
     private val CONNECTIONS_CONFIG = stringPreferencesKey("connections_config")
     private val GAZE_LOGGING_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("gaze_logging_enabled")
+    private val MY_NAME_KEY = stringPreferencesKey("my_name")
 
     val gazeLoggingEnabled: Flow<Boolean> = context.dataStore.data.map {
         it[GAZE_LOGGING_ENABLED] ?: false
@@ -110,5 +111,17 @@ class SettingsRepository(val context: Context) {
         context.dataStore.edit {
             it[GAZE_LOGGING_ENABLED] = enabled
         }
+    }
+
+    val myName: Flow<String> = context.dataStore.data.map {
+        it[MY_NAME_KEY] ?: ""
+    }
+
+    suspend fun saveMyName(name: String) {
+        context.dataStore.edit { it[MY_NAME_KEY] = name }
+    }
+
+    suspend fun clearPairingCode() {
+        context.dataStore.edit { it.remove(PAIRING_CODE) }
     }
 }

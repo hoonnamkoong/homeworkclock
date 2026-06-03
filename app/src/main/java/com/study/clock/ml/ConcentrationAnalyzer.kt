@@ -90,6 +90,8 @@ class ConcentrationAnalyzer(
         }
     }
     private var lastAnalyzedTimestamp = 0L
+    private var lastLoggedTimestamp = 0L
+    private val logIntervalMs = 200L // 5 fps for video frame logging
 
     @ExperimentalGetImage
     override fun analyze(imageProxy: ImageProxy) {
@@ -105,7 +107,7 @@ class ConcentrationAnalyzer(
             try {
                 val rotationDegrees = imageProxy.imageInfo.rotationDegrees
                 val rawBitmap = imageProxy.toBitmap()
-                
+
                 val bitmap = if (rotationDegrees != 0) {
                     val matrix = android.graphics.Matrix().apply {
                         postRotate(rotationDegrees.toFloat())
@@ -119,8 +121,9 @@ class ConcentrationAnalyzer(
                     rawBitmap
                 }
 
-                if (isLoggingEnabled) {
+                if (isLoggingEnabled && now - lastLoggedTimestamp >= logIntervalMs) {
                     GazeDataLogger.logVideoFrame(bitmap)
+                    lastLoggedTimestamp = now
                 }
                 
                 val mpImage = BitmapImageBuilder(bitmap).build()

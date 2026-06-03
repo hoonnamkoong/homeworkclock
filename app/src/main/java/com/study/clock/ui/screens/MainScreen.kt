@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -398,17 +400,19 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                             )
                             if (gazeLoggingEnabled) {
                                 val context = androidx.compose.ui.platform.LocalContext.current
-                                val savedFileCount = remember { 
-                                    mutableStateOf(com.study.clock.ml.GazeDataLogger.getSavedFiles(context).size) 
+                                val sessions = remember {
+                                    mutableStateOf(com.study.clock.ml.GazeDataLogger.getSavedFiles(context))
                                 }
-                                // 화면 복귀 시 파일 개수 갱신
+                                var showSessionDialog by remember { mutableStateOf(false) }
+
                                 LaunchedEffect(Unit) {
-                                    savedFileCount.value = com.study.clock.ml.GazeDataLogger.getSavedFiles(context).size
+                                    sessions.value = com.study.clock.ml.GazeDataLogger.getSavedFiles(context)
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Button(
                                     onClick = {
-                                        com.study.clock.ml.GazeDataLogger.shareAllFiles(context)
+                                        sessions.value = com.study.clock.ml.GazeDataLogger.getSavedFiles(context)
+                                        showSessionDialog = true
                                     },
                                     modifier = Modifier.fillMaxWidth().height(48.dp),
                                     colors = ButtonDefaults.buttonColors(
@@ -420,8 +424,28 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(20.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("로그 파일 내보내기 (${savedFileCount.value}개)", fontSize = 14.sp)
+                                        Text("로그 파일 내보내기 (${sessions.value.size}개)", fontSize = 14.sp)
                                     }
+                                }
+
+                                if (showSessionDialog) {
+                                    SessionSelectionDialog(
+                                        sessions = sessions.value,
+                                        onShare = { selected ->
+                                            if (selected.size == 1) {
+                                                com.study.clock.ml.GazeDataLogger.shareFile(context, selected.first())
+                                            } else {
+                                                com.study.clock.ml.GazeDataLogger.shareMultipleSessions(context, selected)
+                                            }
+                                            showSessionDialog = false
+                                        },
+                                        onDelete = { selected ->
+                                            com.study.clock.ml.GazeDataLogger.deleteMultipleSessions(context, selected)
+                                            sessions.value = com.study.clock.ml.GazeDataLogger.getSavedFiles(context)
+                                            showSessionDialog = false
+                                        },
+                                        onDismiss = { showSessionDialog = false }
+                                    )
                                 }
                             }
                         }
@@ -525,7 +549,7 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                                 .background(AccentGreen, CircleShape)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("집중도 분석 차트", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("종합 집중도 분석 차트", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     }
                     Icon(
                         imageVector = if (isAnalysisExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -616,7 +640,7 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
         }
 
         item {
-            Text("상세 기록", color = TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
+            Text("오늘의 학습 기록", color = TextSecondary, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
         }
 
         if (records.isEmpty()) {
@@ -635,86 +659,94 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
 
 @Composable
 fun ConnectedTargetsCard(
-    isLoading: Boolean, 
-    connectionsConfig: List<com.study.clock.data.ConnectionConfig>, 
+    isLoading: Boolean,
+    connectionsConfig: List<com.study.clock.data.ConnectionConfig>,
+    pairingStatus: PairingState,
+    pendingTargetName: String,
+    pendingTimerEnabled: Boolean,
+    pendingFocusEnabled: Boolean,
+    onPendingTimerToggle: (Boolean) -> Unit,
+    onPendingFocusToggle: (Boolean) -> Unit,
     onSaveConfig: (com.study.clock.data.ConnectionConfig) -> Unit,
     onRemoveConfig: (String) -> Unit
 ) {
     var editingChatId by remember { mutableStateOf<String?>(null) }
     var newName by remember { mutableStateOf("") }
+    val hasPending = pairingStatus == PairingState.PENDING
+    val isEmpty = connectionsConfig.isEmpty() && !hasPending
 
     HcCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("연결된 대상", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-            
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("연결된 대상", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+
             when {
-                isLoading -> CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(24.dp))
-                connectionsConfig.isEmpty() -> Text("아직 연결된 대상이 없습니다.", color = TextSecondary)
+                isLoading && isEmpty -> CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(24.dp))
+                isEmpty -> Text("아직 연결된 대상이 없습니다.", color = TextSecondary)
                 else -> {
-                    Text("${connectionsConfig.size}개의 연결이 활성화되어 있습니다.", color = AccentGreen, fontWeight = FontWeight.Bold)
+                    if (connectionsConfig.isNotEmpty()) {
+                        Text("${connectionsConfig.size}개의 연결이 활성화되어 있습니다.", color = AccentGreen, fontWeight = FontWeight.Bold)
+                    }
                     connectionsConfig.forEach { config ->
-                        val name = config.name
                         val chatId = config.chatId
-                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 if (editingChatId == chatId) {
-                                    TextField(
-                                        value = newName,
-                                        onValueChange = { newName = it },
-                                        modifier = Modifier.weight(1f),
-                                        singleLine = true
-                                    )
-                                    IconButton(onClick = {
-                                        onSaveConfig(config.copy(name = newName))
-                                        editingChatId = null
-                                    }) {
+                                    TextField(value = newName, onValueChange = { newName = it }, modifier = Modifier.weight(1f), singleLine = true)
+                                    IconButton(onClick = { onSaveConfig(config.copy(name = newName)); editingChatId = null }) {
                                         Icon(Icons.Default.Check, contentDescription = "저장", tint = AccentGreen)
                                     }
                                 } else {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("• $name", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                        if (config.isBlocked) {
-                                            Text("⚠️ 전송 불가 (상대방이 차단함)", color = FocusRed, fontSize = 12.sp)
-                                        }
+                                        Text("• ${config.name}", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                        if (config.isBlocked) Text("전송 불가 (상대방이 차단함)", color = FocusRed, fontSize = 12.sp)
                                     }
-                                    IconButton(onClick = {
-                                        editingChatId = chatId
-                                        newName = name
-                                    }) {
+                                    IconButton(onClick = { editingChatId = chatId; newName = config.name }) {
                                         Icon(Icons.Default.Edit, contentDescription = "수정", tint = TextSecondary, modifier = Modifier.size(16.dp))
                                     }
-                                    IconButton(onClick = {
-                                        onRemoveConfig(chatId)
-                                    }) {
+                                    IconButton(onClick = { onRemoveConfig(chatId) }) {
                                         Icon(Icons.Default.Delete, contentDescription = "삭제", tint = FocusRed, modifier = Modifier.size(16.dp))
                                     }
                                 }
                             }
-                            
                             if (editingChatId != chatId && !config.isBlocked) {
                                 Row(modifier = Modifier.fillMaxWidth().padding(start = 16.dp, top = 4.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Switch(
-                                            checked = config.timerEnabled,
-                                            onCheckedChange = { onSaveConfig(config.copy(timerEnabled = it)) },
-                                            modifier = Modifier.scale(0.8f)
-                                        )
+                                        Switch(checked = config.timerEnabled, onCheckedChange = { onSaveConfig(config.copy(timerEnabled = it)) }, modifier = Modifier.scale(0.8f))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("타이머 공유", color = TextSecondary, fontSize = 12.sp)
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Switch(
-                                            checked = config.focusEnabled,
-                                            onCheckedChange = { onSaveConfig(config.copy(focusEnabled = it)) },
-                                            modifier = Modifier.scale(0.8f)
-                                        )
+                                        Switch(checked = config.focusEnabled, onCheckedChange = { onSaveConfig(config.copy(focusEnabled = it)) }, modifier = Modifier.scale(0.8f))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("집중도 공유", color = TextSecondary, fontSize = 12.sp)
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasPending) {
+                        if (connectionsConfig.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(TextSecondary.copy(alpha = 0.15f)))
+                            Spacer(modifier = Modifier.height(4.dp))
+                        }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(color = AccentBlue, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("${pendingTargetName}님 연결 대기중...", color = AccentBlue, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            }
+                            Row(modifier = Modifier.fillMaxWidth().padding(start = 22.dp, top = 6.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(checked = pendingTimerEnabled, onCheckedChange = onPendingTimerToggle, modifier = Modifier.scale(0.8f))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("타이머 공유", color = TextSecondary, fontSize = 12.sp)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Switch(checked = pendingFocusEnabled, onCheckedChange = onPendingFocusToggle, modifier = Modifier.scale(0.8f))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("집중도 공유", color = TextSecondary, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -726,8 +758,123 @@ fun ConnectedTargetsCard(
 }
 
 @Composable
-fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLink: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+fun NewShareCard(
+    initialMyName: String,
+    onMyNameChange: (String) -> Unit,
+    onStartPairing: (String) -> Unit
+) {
+    var myNameLocal by remember { mutableStateOf(initialMyName) }
+    var targetName by remember { mutableStateOf("") }
+    var myNameError by remember { mutableStateOf(false) }
+    var targetNameError by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialMyName) {
+        if (myNameLocal.isEmpty() && initialMyName.isNotEmpty()) myNameLocal = initialMyName
+    }
+
+    HcCard(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("새로운 공유 추가", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = myNameLocal,
+                    onValueChange = { myNameLocal = it; onMyNameChange(it); if (it.isNotBlank()) myNameError = false },
+                    label = { Text("내 이름", color = TextSecondary) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = myNameError,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentGreen, unfocusedBorderColor = BgCardElevated,
+                        errorBorderColor = FocusRed, focusedLabelColor = AccentGreen,
+                        cursorColor = AccentGreen, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
+                    )
+                )
+                if (myNameError) Text("내 이름을 입력하세요", color = FocusRed, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = targetName,
+                    onValueChange = { targetName = it; if (it.isNotBlank()) targetNameError = false },
+                    label = { Text("공유할 대상", color = TextSecondary) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    isError = targetNameError,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentGreen, unfocusedBorderColor = BgCardElevated,
+                        errorBorderColor = FocusRed, focusedLabelColor = AccentGreen,
+                        cursorColor = AccentGreen, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary
+                    )
+                )
+                if (targetNameError) Text("공유할 대상을 입력하세요", color = FocusRed, fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+            }
+
+            Button(
+                onClick = {
+                    myNameError = myNameLocal.isBlank()
+                    targetNameError = targetName.isBlank()
+                    if (!myNameError && !targetNameError) onStartPairing(targetName.trim())
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = TextPrimary),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("공유 추가하기", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LinkSendingDialog(
+    isLoading: Boolean,
+    onSendLink: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = BgPrimary,
+        textContentColor = TextPrimary,
+        title = { Text("연결 방법", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("아래 링크를 공유할 대상에게 전송해 주세요.", color = TextPrimary, fontSize = 14.sp)
+                Text("상대방이 링크를 누르고 [시작]을 터치하면 자동으로 연결됩니다.", color = TextSecondary, fontSize = 13.sp)
+                Spacer(modifier = Modifier.height(4.dp))
+                if (isLoading) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = AccentGreen, modifier = Modifier.size(36.dp))
+                    }
+                } else {
+                    Button(
+                        onClick = onSendLink,
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = TextPrimary),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("링크 보내기", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기", color = TextSecondary) } }
+    )
+}
+
+// ---- 아래 PendingInstructions 이하는 더 이상 사용되지 않음 (하위 호환 유지를 위해 제거하지 않음) ----
+@Composable
+fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLink: () -> Unit, onCancel: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 이름 표시 추가
         Box(
             modifier = Modifier
@@ -799,15 +946,25 @@ fun PendingInstructions(pairingCode: String, pendingTargetName: String, onSendLi
                 Text("링크 보내기")
             }
         }
+
+        OutlinedButton(
+            onClick = onCancel,
+            modifier = Modifier.fillMaxWidth().height(44.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextSecondary),
+            border = ButtonDefaults.outlinedButtonBorder.copy(brush = androidx.compose.ui.graphics.SolidColor(TextSecondary)),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text("취소하고 새 연결 추가")
+        }
     }
 }
 
 @Composable
-fun ConnectedSuccessfully(onStartPairing: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+fun ConnectedSuccessfully(onReset: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("새로운 연결이 성공적으로 추가되었습니다!", color = AccentGreen, fontWeight = FontWeight.Bold)
         Button(
-            onClick = onStartPairing,
+            onClick = onReset,
             modifier = Modifier.fillMaxWidth().height(48.dp),
             colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
         ) {
@@ -817,11 +974,11 @@ fun ConnectedSuccessfully(onStartPairing: () -> Unit) {
 }
 
 @Composable
-fun ErrorInstructions(onStartPairing: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+fun ErrorInstructions(onReset: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("연결에 실패했습니다. 다시 시도해주세요.", color = FocusRed, fontWeight = FontWeight.Bold)
         Button(
-            onClick = onStartPairing,
+            onClick = onReset,
             modifier = Modifier.fillMaxWidth().height(48.dp),
             colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
         ) {
@@ -831,11 +988,11 @@ fun ErrorInstructions(onStartPairing: () -> Unit) {
 }
 
 @Composable
-fun TimeoutInstructions(onStartPairing: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+fun TimeoutInstructions(onReset: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("연결 시간이 초과되었습니다. 다시 시도해주세요.", color = FocusRed, fontWeight = FontWeight.Bold)
         Button(
-            onClick = onStartPairing,
+            onClick = onReset,
             modifier = Modifier.fillMaxWidth().height(48.dp),
             colors = ButtonDefaults.buttonColors(containerColor = AccentGreen, contentColor = BgPrimary)
         ) {
@@ -845,18 +1002,38 @@ fun TimeoutInstructions(onStartPairing: () -> Unit) {
 }
 
 @Composable
-fun DefaultInstructions(onStartPairing: (String, Boolean, Boolean) -> Unit) {
+fun DefaultInstructions(initialMyName: String, onMyNameChange: (String) -> Unit, onStartPairing: (String, Boolean, Boolean) -> Unit) {
     var name by remember { mutableStateOf("") }
+    var myName by remember { mutableStateOf(initialMyName) }
     var timerAlarmEnabled by remember { mutableStateOf(true) }
     var focusAlarmEnabled by remember { mutableStateOf(true) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("텔레그램으로 과제 활동 알림을 공유할 수 있습니다.", color = TextSecondary, fontSize = 14.sp)
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("텔레그램으로 과제 활동 알림을 공유할 수 있습니다.\n\n[연결 방법]\n1. 아래에서 공유받을 사람 이름을 입력\n2. 생성된 6자리 코드를 상대방에게 전달\n3. 상대방이 텔레그램 봇에 코드 입력", color = TextSecondary, fontSize = 13.sp)
+
+        OutlinedTextField(
+            value = myName,
+            onValueChange = {
+                myName = it
+                onMyNameChange(it)
+            },
+            label = { Text("내 이름 (메시지에 표시될 이름)", color = TextSecondary) },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = AccentGreen,
+                unfocusedBorderColor = BgCardElevated,
+                focusedLabelColor = AccentGreen,
+                cursorColor = AccentGreen,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary
+            )
+        )
 
         OutlinedTextField(
             value = name,
             onValueChange = { name = it },
-            label = { Text("공유받을 사람 이름 (예: 엄마, 아빠)", color = TextSecondary) },
+            label = { Text("공유받을 사람 이름 (예: 엄마, 친구 이름)", color = TextSecondary) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(
@@ -911,12 +1088,15 @@ fun NewConnectionCard(
     pairingStatus: PairingState,
     pairingCode: String,
     pendingTargetName: String,
+    myName: String,
     onStartPairing: (String, Boolean, Boolean) -> Unit,
-    onSendLink: () -> Unit
+    onSendLink: () -> Unit,
+    onCancelPairing: () -> Unit,
+    onMyNameChange: (String) -> Unit
 ) {
     HcCard(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text("새로운 공유 추가", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("새로운 공유 추가", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
 
             if (isLoading && pairingStatus == PairingState.PENDING) {
                 Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
@@ -924,11 +1104,11 @@ fun NewConnectionCard(
                 }
             } else {
                 when (pairingStatus) {
-                    PairingState.PENDING -> PendingInstructions(pairingCode, pendingTargetName, onSendLink)
-                    PairingState.CONNECTED -> ConnectedSuccessfully({ onStartPairing("", true, true) })
-                    PairingState.ERROR -> ErrorInstructions({ onStartPairing("", true, true) })
-                    PairingState.TIMEOUT -> TimeoutInstructions({ onStartPairing("", true, true) })
-                    else -> DefaultInstructions(onStartPairing)
+                    PairingState.PENDING -> PendingInstructions(pairingCode, pendingTargetName, onSendLink, onCancelPairing)
+                    PairingState.CONNECTED -> ConnectedSuccessfully(onCancelPairing)
+                    PairingState.ERROR -> ErrorInstructions(onCancelPairing)
+                    PairingState.TIMEOUT -> TimeoutInstructions(onCancelPairing)
+                    else -> DefaultInstructions(myName, onMyNameChange, onStartPairing)
                 }
             }
         }
@@ -940,43 +1120,37 @@ fun ShareTab(viewModel: SettingsViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val connections by viewModel.connections.collectAsState()
     val pairingStatus by viewModel.pairingStatus.collectAsState()
-    val pairingCode by viewModel.pairingCode.collectAsState()
     val pendingTargetName by viewModel.pendingTargetName.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val connectionsConfig by viewModel.connectionsConfig.collectAsState()
+    val myName by viewModel.myName.collectAsState()
+    val pendingTimerEnabled by viewModel.pendingTimerEnabled.collectAsState()
+    val pendingFocusEnabled by viewModel.pendingFocusEnabled.collectAsState()
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+    var showLinkDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.fetchConnections()
     }
 
-    // 서버의 연결 목록(connections)과 로컬 설정(connectionsConfig)을 동기화하여 UI에 표시
-    val displayConfigs = remember(connections, connectionsConfig) {
-        connections.map { chatId ->
-            connectionsConfig.find { it.chatId == chatId } ?: com.study.clock.data.ConnectionConfig(chatId = chatId, name = "이름 없음")
+    LaunchedEffect(pairingStatus) {
+        if (pairingStatus == PairingState.CONNECTED) {
+            showLinkDialog = false
+            listState.animateScrollToItem(0)
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Text("학습 결과 공유", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 20.dp))
+    val displayConfigs = remember(connections, connectionsConfig) {
+        connections.map { chatId ->
+            connectionsConfig.find { it.chatId == chatId }
+                ?: com.study.clock.data.ConnectionConfig(chatId = chatId, name = "이름 없음")
+        }
+    }
 
-        ConnectedTargetsCard(
-            isLoading = isLoading, 
-            connectionsConfig = displayConfigs,
-            onSaveConfig = { config -> viewModel.saveConnectionConfig(config) },
-            onRemoveConfig = { chatId -> viewModel.removeConnectionConfig(chatId) }
-        )
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        NewConnectionCard(
+    if (showLinkDialog) {
+        LinkSendingDialog(
             isLoading = isLoading,
-            pairingStatus = pairingStatus,
-            pairingCode = pairingCode,
-            pendingTargetName = pendingTargetName,
-            onStartPairing = { name, timerEnabled, focusEnabled ->
-                viewModel.startPairing(name)
-                // 토글 설정은 연결 후 ConnectedTargetsCard에서 수정 가능
-            },
             onSendLink = {
                 val link = viewModel.getPairingDeepLink()
                 val shareText = "📚 학습 결과를 공유받으시려면 아래 링크를 눌러주세요!\n$link"
@@ -985,8 +1159,48 @@ fun ShareTab(viewModel: SettingsViewModel) {
                     putExtra(android.content.Intent.EXTRA_TEXT, shareText)
                 }
                 context.startActivity(android.content.Intent.createChooser(intent, "공유하기"))
+                showLinkDialog = false
+            },
+            onDismiss = {
+                viewModel.cancelPairing()
+                showLinkDialog = false
             }
         )
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(bottom = 40.dp)
+    ) {
+        item {
+            Text("학습 결과 공유", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 12.dp))
+        }
+        item {
+            ConnectedTargetsCard(
+                isLoading = isLoading && displayConfigs.isEmpty() && pairingStatus == PairingState.IDLE,
+                connectionsConfig = displayConfigs,
+                pairingStatus = pairingStatus,
+                pendingTargetName = pendingTargetName,
+                pendingTimerEnabled = pendingTimerEnabled,
+                pendingFocusEnabled = pendingFocusEnabled,
+                onPendingTimerToggle = { viewModel.pendingTimerEnabled.value = it },
+                onPendingFocusToggle = { viewModel.pendingFocusEnabled.value = it },
+                onSaveConfig = { viewModel.saveConnectionConfig(it) },
+                onRemoveConfig = { viewModel.removeConnectionConfig(it) }
+            )
+        }
+        item {
+            NewShareCard(
+                initialMyName = myName,
+                onMyNameChange = { viewModel.saveMyName(it) },
+                onStartPairing = { targetName ->
+                    viewModel.startPairing(targetName)
+                    showLinkDialog = true
+                }
+            )
+        }
     }
 }
 
@@ -1067,6 +1281,142 @@ private fun PeriodTab(label: String, selected: Boolean, onClick: () -> Unit) {
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
         )
     }
+}
+
+@Composable
+private fun SessionSelectionDialog(
+    sessions: List<java.io.File>,
+    onShare: (List<java.io.File>) -> Unit,
+    onDelete: (List<java.io.File>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    fun dirSizeMB(dir: java.io.File): Double {
+        var total = 0L
+        dir.walkTopDown().forEach { if (it.isFile) total += it.length() }
+        return total / 1024.0 / 1024.0
+    }
+
+    fun parseSessionTime(name: String): String {
+        return try {
+            val parts = name.removePrefix("session_").split("_")
+            val d = parts[0]; val t = parts[1]
+            "${d.substring(0,4)}-${d.substring(4,6)}-${d.substring(6,8)} ${t.substring(0,2)}:${t.substring(2,4)}:${t.substring(4,6)}"
+        } catch (e: Exception) { name }
+    }
+
+    val selected = remember { mutableStateOf(setOf<java.io.File>()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("세션 선택", color = TextPrimary, fontWeight = FontWeight.Bold)
+                if (sessions.isNotEmpty()) {
+                    TextButton(onClick = {
+                        selected.value = if (selected.value.size == sessions.size) emptySet() else sessions.toSet()
+                    }) {
+                        Text(
+                            if (selected.value.size == sessions.size) "전체 해제" else "전체 선택",
+                            color = AccentGreen,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            if (sessions.isEmpty()) {
+                Text("저장된 세션이 없습니다.", color = TextSecondary)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(sessions) { session ->
+                        val isChecked = session in selected.value
+                        val sizeMB = dirSizeMB(session)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                selected.value = if (isChecked) selected.value - session else selected.value + session
+                            },
+                            color = if (isChecked) AccentGreen.copy(alpha = 0.08f) else BgCard,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = if (isChecked) 1.5.dp else 1.dp,
+                                color = if (isChecked) AccentGreen else BgCardElevated
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = {
+                                        selected.value = if (isChecked) selected.value - session else selected.value + session
+                                    },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = AccentGreen,
+                                        uncheckedColor = TextSecondary.copy(alpha = 0.4f)
+                                    )
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        parseSessionTime(session.name),
+                                        color = TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        String.format("%.1f MB", sizeMB),
+                                        color = if (sizeMB > 0.01) AccentGreen else TextSecondary,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (selected.value.isNotEmpty()) onShare(selected.value.toList()) },
+                enabled = selected.value.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentGreen,
+                    contentColor = TextPrimary,
+                    disabledContainerColor = BgCardElevated,
+                    disabledContentColor = TextSecondary
+                ),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(
+                    if (selected.value.isEmpty()) "공유" else "공유 (${selected.value.size}개)",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDismiss) {
+                    Text("닫기", color = TextSecondary)
+                }
+                if (selected.value.isNotEmpty()) {
+                    TextButton(onClick = { onDelete(selected.value.toList()) }) {
+                        Text("삭제 (${selected.value.size}개)", color = FocusRed)
+                    }
+                }
+            }
+        },
+        containerColor = BgPrimary,
+        textContentColor = TextPrimary
+    )
 }
 
 @Composable

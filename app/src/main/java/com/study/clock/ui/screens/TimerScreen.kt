@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -131,6 +132,14 @@ fun TimerScreen(
                             else -> FocusGray
                         }
 
+                        val lsWm = LocalContext.current.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+                        @Suppress("DEPRECATION")
+                        val lsPreviewRotation = when (lsWm.defaultDisplay.rotation) {
+                            android.view.Surface.ROTATION_90  ->  90f
+                            android.view.Surface.ROTATION_270 -> -90f
+                            else -> 0f
+                        }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -149,7 +158,7 @@ fun TimerScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     val task = currentTask
-                                    val title = if (task != null) "${task.subject} (${task.category})" else "모든 과제 완료"
+                                    val title = if (task != null) task.subject else "모든 과제 완료"
                                     Text(text = title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                     if (task != null) {
                                         Row(
@@ -192,8 +201,9 @@ fun TimerScreen(
                                         contentAlignment = Alignment.Center
                                     ) {
                                         CameraPreview(
-                                            config = viewModel.analysisConfig, 
-                                            isLoggingEnabled = isLoggingEnabled, 
+                                            config = viewModel.analysisConfig,
+                                            isLoggingEnabled = isLoggingEnabled,
+                                            previewRotationDegrees = lsPreviewRotation,
                                             onConcentrationResult = { result ->
                                                 viewModel.handleConcentrationResult(result)
                                             }
@@ -548,6 +558,7 @@ fun TimerScreen(
 fun CameraPreview(
     config: com.study.clock.concentration.config.AnalysisConfig = com.study.clock.concentration.config.AnalysisConfig.DEFAULT,
     isLoggingEnabled: Boolean = false,
+    previewRotationDegrees: Float = 0f,
     onConcentrationResult: (com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult?) -> Unit
 ) {
     val context = LocalContext.current
@@ -566,39 +577,42 @@ fun CameraPreview(
         }
     }
 
+    val windowManager = context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+    @Suppress("DEPRECATION")
+    val displayRotation = windowManager.defaultDisplay.rotation
+
     AndroidView(
         factory = { ctx ->
-            val previewView = androidx.camera.view.PreviewView(ctx)
-            val executor = androidx.core.content.ContextCompat.getMainExecutor(ctx)
-            cameraProviderFuture.addListener({
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = androidx.camera.core.Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
+            androidx.camera.view.PreviewView(ctx).apply {
+                implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
+                val executor = androidx.core.content.ContextCompat.getMainExecutor(ctx)
+                cameraProviderFuture.addListener({
+                    val cameraProvider = cameraProviderFuture.get()
+                    val preview = androidx.camera.core.Preview.Builder()
+                        .setTargetRotation(displayRotation)
+                        .build().also { it.setSurfaceProvider(surfaceProvider) }
 
-                val imageAnalysis = androidx.camera.core.ImageAnalysis.Builder()
-                    .setTargetResolution(config.targetResolution)
-                    .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
-                    .also {
-                        it.setAnalyzer(executor, analyzer)
-                    }
+                    val imageAnalysis = androidx.camera.core.ImageAnalysis.Builder()
+                        .setTargetResolution(config.targetResolution)
+                        .setTargetRotation(displayRotation)
+                        .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                        .also { it.setAnalyzer(executor, analyzer) }
 
-                val cameraSelector = androidx.camera.core.CameraSelector.DEFAULT_FRONT_CAMERA
-
-                try {
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        cameraSelector,
-                        preview,
-                        imageAnalysis
-                    )
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }, executor)
-            previewView
+                    try {
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            androidx.camera.core.CameraSelector.DEFAULT_FRONT_CAMERA,
+                            preview,
+                            imageAnalysis
+                        )
+                    } catch (e: Exception) { e.printStackTrace() }
+                }, executor)
+            }
+        },
+        update = { view ->
+            view.rotation = previewRotationDegrees
         },
         modifier = Modifier
             .size(50.dp)
@@ -629,50 +643,43 @@ fun TimerTopBar(
         else -> FocusGray
     }
 
-    Box(
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val wm = ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+    @Suppress("DEPRECATION")
+    val previewRotation = when (wm.defaultDisplay.rotation) {
+        android.view.Surface.ROTATION_90  ->  90f
+        android.view.Surface.ROTATION_270 -> -90f
+        android.view.Surface.ROTATION_180 -> 180f
+        else -> 0f
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(32.dp))
             .background(BgCard)
             .border(1.dp, BgCardElevated, RoundedCornerShape(32.dp))
-            .padding(12.dp)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = null, tint = TextPrimary) }
             Spacer(Modifier.width(8.dp))
             Column {
-                val title = if (currentTask != null) "${currentTask.subject} (${currentTask.category})" else "모든 과제 완료"
+                val title = if (currentTask != null) currentTask.subject else "모든 과제 완료"
                 Text(text = title, color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 if (currentTask != null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = 2.dp)
-                    ) {
-                        Text(
-                            text = "${currentIndex + 1} / $totalTasksCount 번째 과목",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(5.dp)
-                                .clip(CircleShape)
-                                .background(TextSecondary.copy(alpha = 0.4f))
-                        )
-                        Text(
-                            text = "상태: $concentrationState",
-                            color = borderColor,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Text(
+                        text = "${currentIndex + 1} / $totalTasksCount 번째 과목",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
-            
+
             Spacer(modifier = Modifier.weight(1f))
-            
+
             if (hasCameraPermission) {
                 Box(
                     modifier = Modifier
@@ -684,8 +691,9 @@ fun TimerTopBar(
                     contentAlignment = Alignment.Center
                 ) {
                     CameraPreview(
-                        config = analysisConfig, 
-                        isLoggingEnabled = isLoggingEnabled, 
+                        config = analysisConfig,
+                        isLoggingEnabled = isLoggingEnabled,
+                        previewRotationDegrees = previewRotation,
                         onConcentrationResult = onConcentrationResult
                     )
                 }
@@ -699,6 +707,26 @@ fun TimerTopBar(
                 ) {
                     Text("카메라", color = Color.White, fontSize = 12.sp)
                 }
+            }
+        }
+
+        if (currentTask != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(4.dp)
+                        .clip(CircleShape)
+                        .background(borderColor)
+                )
+                Text(
+                    text = "상태: $concentrationState",
+                    color = borderColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -792,20 +820,56 @@ fun CozyTimerDial(
                     style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth, cap = StrokeCap.Round)
                 )
                 
-                // 알림 웜 피치 네온 도트
+                // 알림 표시 — 링 바깥쪽 tick 선 + 원형 캡
                 task.alertSecondsList.forEach { alertSec ->
                     val alertProgressWithinTask = (task.totalSeconds - alertSec).toFloat() / task.totalSeconds
                     val alertAngle = startAngle + (sweepAngle * alertProgressWithinTask)
                     val rad = Math.toRadians(alertAngle.toDouble())
-                    val dotX = center.x + radius * cos(rad).toFloat()
-                    val dotY = center.y + radius * sin(rad).toFloat()
-                    
-                    val dotColor = if (index < currentIndex || (index == currentIndex && alertSec > currentTaskTimeLeft)) {
-                        AccentPeach
-                    } else {
-                        AccentPeach.copy(alpha = 0.3f)
-                    }
-                    drawCircle(color = dotColor, radius = dotRadius.toPx(), center = Offset(dotX, dotY))
+                    val cosA = cos(rad).toFloat()
+                    val sinA = sin(rad).toFloat()
+
+                    val isPastAlert = index < currentIndex || (index == currentIndex && alertSec > currentTaskTimeLeft)
+                    val tickColor  = if (isPastAlert) AccentPeach else AccentPeach.copy(alpha = 0.5f)
+                    val tickLen    = (if (isSmallScale) 14.dp else 18.dp).toPx()
+                    val tickWidth  = (if (isSmallScale) 3.dp  else 4.dp).toPx()
+                    val capRadius  = (if (isSmallScale) 4.dp  else 5.5.dp).toPx()
+
+                    // tick 시작(링 안쪽 가장자리)과 끝(링 바깥쪽 + 연장)
+                    val startR = radius - strokeWidth / 2f
+                    val endR   = radius + strokeWidth / 2f + tickLen
+                    val sx = center.x + startR * cosA
+                    val sy = center.y + startR * sinA
+                    val ex = center.x + endR   * cosA
+                    val ey = center.y + endR   * sinA
+
+                    // 글로우 후광 (tick 위에 넓게 깔림)
+                    drawLine(
+                        color = tickColor.copy(alpha = 0.25f),
+                        start = Offset(sx, sy),
+                        end   = Offset(ex, ey),
+                        strokeWidth = tickWidth * 3.5f,
+                        cap = StrokeCap.Round
+                    )
+                    // tick 본체
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(sx, sy),
+                        end   = Offset(ex, ey),
+                        strokeWidth = tickWidth,
+                        cap = StrokeCap.Round
+                    )
+                    // 바깥 끝 원형 캡 (강조)
+                    drawCircle(
+                        color = tickColor,
+                        radius = capRadius,
+                        center = Offset(ex, ey)
+                    )
+                    // 캡 중심 흰 점
+                    drawCircle(
+                        color = Color.White.copy(alpha = if (isPastAlert) 0.85f else 0.5f),
+                        radius = capRadius * 0.45f,
+                        center = Offset(ex, ey)
+                    )
                 }
                 startAngle += sweepAngle
             }
@@ -889,13 +953,6 @@ fun CozyTimerDial(
                             letterSpacing = 0.5.sp
                         )
                     }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = category,
-                        color = TextSecondary,
-                        fontSize = categoryTextSize,
-                        fontWeight = FontWeight.Medium
-                    )
                 } else {
                     Text(
                         text = "학습 완료",

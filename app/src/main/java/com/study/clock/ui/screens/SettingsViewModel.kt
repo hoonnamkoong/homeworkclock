@@ -49,14 +49,19 @@ class SettingsViewModel(
     val pendingTargetName = shareManager.pendingTargetName
     
     val gazeLoggingEnabled = repository.gazeLoggingEnabled.stateIn(
-        viewModelScope, 
-        SharingStarted.Eagerly, 
+        viewModelScope,
+        SharingStarted.Eagerly,
         false
     )
+    val myName = shareManager.myName
+    val pendingTimerEnabled = shareManager.pendingTimerEnabled
+    val pendingFocusEnabled = shareManager.pendingFocusEnabled
 
     fun fetchConnections() { shareManager.fetchConnections() }
     fun saveConnectionConfig(config: com.study.clock.data.ConnectionConfig) { shareManager.saveConnectionConfig(config) }
     fun removeConnectionConfig(chatId: String) { shareManager.removeConnectionConfig(chatId) }
+    fun cancelPairing() { shareManager.cancelPairing() }
+    fun saveMyName(name: String) { shareManager.saveMyName(name) }
     
     fun toggleGazeLogging(enabled: Boolean) {
         viewModelScope.launch {
@@ -230,15 +235,21 @@ class SettingsViewModel(
 
                 while (timeAccumulator >= 1000L && currentTaskTimeLeft.value > 0) {
                     timeAccumulator -= 1000L
-                    
+
                     currentTaskTimeLeft.value -= 1
                     inactivitySeconds.value += 1
-                    
+
                     // 1초 단위로 착석(Endurance) 여부 판별 (ABSENT면 이탈, 그 외는 착석 유지)
                     if (currentConcentrationState.value == "ABSENT") {
                         accumulatedDistractedSeconds++
                     } else {
                         accumulatedFocusedSeconds++
+                    }
+
+                    // 30초마다 집중도 점수 샘플링 → 차트 데이터
+                    val elapsed = currentTask.value?.totalSeconds?.minus(currentTaskTimeLeft.value) ?: 0L
+                    if (elapsed > 0 && elapsed % 30L == 0L) {
+                        sessionChartData.add(currentConcentrationScore.value)
                     }
                     
                     currentTask.value?.let { task ->
@@ -257,6 +268,7 @@ class SettingsViewModel(
                         isRunning.value = false
                         showCompletionDialog.value = true
                         isSleepMode.value = false
+                        com.study.clock.ml.GazeDataLogger.stopSession()
                         currentTask.value?.let { task ->
                             notificationHelper?.showNotification("과제 완료", "${task.subject} 시간이 종료되었습니다!", isCompletion = true)
                         }
@@ -281,23 +293,36 @@ class SettingsViewModel(
 
     fun completeTask() {
         val task = currentTask.value
-        sendTelegramMessage("${task?.subject} ${task?.category} 숙제를 마쳤습니다.")
-        
-        // 집중도 기록 저장
         val score = currentConcentrationScore.value
         val subject = task?.subject ?: "기타"
+        val totalSec = task?.totalSeconds ?: 0L
         val now = System.currentTimeMillis()
+        val chartSnapshot = sessionChartData.toList()
+
+        val actualSeconds = totalSec - currentTaskTimeLeft.value
+
+        // 완료 텍스트(점수 제외) → 차트 이미지 순으로 순차 전송
+        shareManager.sendCompletionAndReport(
+            subject = subject,
+            actualSeconds = actualSeconds,
+            score = score,
+            focusedSeconds = accumulatedFocusedSeconds,
+            absentSeconds = accumulatedAbsentSeconds,
+            chartData = chartSnapshot
+        )
+
+        // 집중도 기록 저장
         viewModelScope.launch {
             concentrationDao.insertRecord(
                 ConcentrationRecord(
                     timestamp = now,
                     subject = subject,
                     category = task?.category ?: "기본",
-                    score = score, // 인지 몰입도 (Depth)
-                    focusedSeconds = accumulatedFocusedSeconds, // 착석 시간 (Endurance 판별용)
-                    distractedSeconds = accumulatedDistractedSeconds, // 딴짓 시간
-                    absentSeconds = accumulatedAbsentSeconds, // 부재 시간
-                    chartData = Gson().toJson(sessionChartData) // 차트 데이터
+                    score = score,
+                    focusedSeconds = accumulatedFocusedSeconds,
+                    distractedSeconds = accumulatedDistractedSeconds,
+                    absentSeconds = accumulatedAbsentSeconds,
+                    chartData = Gson().toJson(chartSnapshot)
                 )
             )
         }

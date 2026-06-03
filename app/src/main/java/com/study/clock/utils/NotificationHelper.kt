@@ -23,10 +23,10 @@ class NotificationHelper(private val context: Context) {
             // 1. 미리 알림 채널 (중요도 HIGH로 상향하여 팝업 발생 유도)
             val reminderChannel = NotificationChannel(
                 reminderChannelId,
-                "숙제 미리 알림",
+                "Study Timer 미리 알림",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "숙제 종료 전 중간 알림입니다."
+                description = "학습 종료 전 중간 알림입니다."
                 enableLights(true)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 300, 200, 300) // 짧은 두 번 진동
@@ -35,10 +35,10 @@ class NotificationHelper(private val context: Context) {
             // 2. 과제 완료 채널 (높은 중요도 + 시끄러운 소리/진동)
             val completionChannel = NotificationChannel(
                 completionChannelId,
-                "숙제 완료 알림",
+                "Study Timer 완료 알림",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "숙제가 종료되었을 때의 알림입니다."
+                description = "학습이 종료되었을 때의 알림입니다."
                 enableLights(true)
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 1000, 500, 1000)
