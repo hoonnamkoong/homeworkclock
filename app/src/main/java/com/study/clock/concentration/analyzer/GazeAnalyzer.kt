@@ -290,7 +290,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             pitch = relativePitch,
             writingQuality = writingQuality,
             engagementQuality = engagementQuality,
-            blinkRate = blinkRate
+            blinkRate = blinkRate,
+            mar = mar
         )
     }
 
@@ -939,5 +940,6 @@ data class GazeResult(
     val pitch: Float = 0f,
     val writingQuality: Float = 0f,      // 손 움직임 품질 (0-1)
     val engagementQuality: Float = 0f,   // 연속 집중도 품질 (0-1) — 점수 환산의 입력
-    val blinkRate: Float = 0f            // 분당 깜빡임 횟수
+    val blinkRate: Float = 0f,           // 분당 깜빡임 횟수
+    val mar: Float = 0f                  // 입 종횡비 (발화 분석/튜닝용)
 )

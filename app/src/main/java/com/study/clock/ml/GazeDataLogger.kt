@@ -325,7 +325,12 @@ object GazeDataLogger {
         return null
     }
 
-    fun logFrame(result: FaceLandmarkerResult?, score: Int, state: String) {
+    fun logFrame(
+        result: FaceLandmarkerResult?,
+        score: Int,
+        state: String,
+        signals: com.study.clock.concentration.analyzer.GazeResult? = null
+    ) {
         if (!isSessionActive || fileOutputStream == null) return
 
         try {
@@ -334,7 +339,19 @@ object GazeDataLogger {
                 put("score", score)
                 put("state", state)
                 put("frame_index", frameCounter)
-                
+
+                // 튜닝용 중간 신호 (Phase 5 오프라인 가중치/임계값 보정)
+                if (signals != null) {
+                    put("eq", signals.engagementQuality)   // 연속 집중도 품질 (점수 입력)
+                    put("sigma", signals.deviation)         // 시선 흔들림
+                    put("saccade", signals.saccadeRate)     // saccade 비율
+                    put("ryaw", signals.yaw)                // 상대 yaw
+                    put("rpitch", signals.pitch)            // 상대 pitch
+                    put("blink", signals.blinkRate)         // 분당 깜빡임
+                    put("mar", signals.mar)                 // 입 종횡비
+                    put("wq", signals.writingQuality)       // 필기 품질
+                }
+
                 if (result != null && result.faceLandmarks().isNotEmpty()) {
                     val landmarks = result.faceLandmarks()[0]
                     

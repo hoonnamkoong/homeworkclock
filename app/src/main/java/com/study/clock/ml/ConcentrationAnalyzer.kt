@@ -14,11 +14,12 @@ import com.study.clock.concentration.engine.ImuSensorTracker
 import com.study.clock.ml.VisionOrchestrator
 import com.study.clock.ml.VisionResult
 
-/** ConcentrationAnalyzer가 단일 진실원으로 산출하는 프레임 결과 (상태 + 이동평균 점수 + 로깅용 얼굴 결과). */
+/** ConcentrationAnalyzer가 단일 진실원으로 산출하는 프레임 결과 (상태 + 이동평균 점수 + 로깅용 얼굴 결과 + 튜닝용 중간 신호). */
 data class ConcentrationOutput(
     val state: String,
     val score: Int,
-    val faceResult: FaceLandmarkerResult?
+    val faceResult: FaceLandmarkerResult?,
+    val signals: com.study.clock.concentration.analyzer.GazeResult? = null
 )
 
 class ConcentrationAnalyzer(
@@ -100,7 +101,7 @@ class ConcentrationAnalyzer(
                     gazeResult,
                     accumulate = !imuTracker.isMoving
                 )
-                onResult(ConcentrationOutput(frame.state, frame.score, result.faceResult))
+                onResult(ConcentrationOutput(frame.state, frame.score, result.faceResult, gazeResult))
             }
             is VisionResult.Error -> {
                 // 비전 엔진 오류 무시 또는 처리

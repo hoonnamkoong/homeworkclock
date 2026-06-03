@@ -353,12 +353,13 @@ class SettingsViewModel(
         currentConcentrationState.value = output.state
         currentConcentrationScore.value = output.score
 
-        // 프레임 로그 기록
+        // 프레임 로그 기록 (튜닝용 중간 신호 포함)
         if (gazeLoggingEnabled.value) {
             com.study.clock.ml.GazeDataLogger.logFrame(
                 output.faceResult,
                 output.score,
-                output.state
+                output.state,
+                output.signals
             )
         }
     }
