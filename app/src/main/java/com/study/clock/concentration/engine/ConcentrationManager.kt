@@ -37,9 +37,10 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         result: FaceLandmarkerResult?,
         writingActivity: Float = 0f,
         bodyDetected: Boolean = false,
-        handCentroid: PointF? = null
+        handCentroid: PointF? = null,
+        deviceMoving: Boolean = false
     ): GazeResult {
-        val gazeResult = gazeAnalyzer.analyze(result, writingActivity, bodyDetected, handCentroid)
+        val gazeResult = gazeAnalyzer.analyze(result, writingActivity, bodyDetected, handCentroid, deviceMoving)
         
         val stateEnum = try {
             GazeState.valueOf(gazeResult.state)

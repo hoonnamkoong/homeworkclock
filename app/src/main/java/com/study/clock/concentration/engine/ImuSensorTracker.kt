@@ -21,14 +21,14 @@ class ImuSensorTracker(context: Context) : SensorEventListener {
     private var lastAccelNorm = SensorManager.GRAVITY_EARTH
     private var motionSum = 0f
     
-    // 기기 각도 (Pitch, Roll)
-    var devicePitch = 0f
+    // 기기 각도 (Pitch, Roll) — 센서 스레드에서 쓰고 분석 스레드에서 읽으므로 @Volatile
+    @Volatile var devicePitch = 0f
         private set
-    var deviceRoll = 0f
+    @Volatile var deviceRoll = 0f
         private set
 
-    // 움직임이 심하면 ABSENT 판별
-    var isMoving = false
+    // 움직임이 심하면 ABSENT 판별 — 크로스 스레드 가시성 보장
+    @Volatile var isMoving = false
         private set
 
     fun start() {

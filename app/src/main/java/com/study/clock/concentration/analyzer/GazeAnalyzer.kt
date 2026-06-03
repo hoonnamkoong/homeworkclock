@@ -6,6 +6,9 @@ import com.study.clock.concentration.config.AnalysisConfig
 import com.study.clock.concentration.engine.GazeState
 import com.study.clock.concentration.filter.OneEuroFilter
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -90,7 +93,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         result: FaceLandmarkerResult?,
         writingActivity: Float = 0f,
         bodyDetected: Boolean = false,
-        handCentroid: PointF? = null
+        handCentroid: PointF? = null,
+        deviceMoving: Boolean = false
     ): GazeResult {
         val now = System.currentTimeMillis()
 
@@ -113,6 +117,12 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         val landmarks = result.faceLandmarks()[0]
         if (landmarks.size < 478) {
             return GazeResult(state = "ERROR", saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
+        }
+
+        // 기기가 움직이는 중(거치 조정 등)에는 자세 추정이 신뢰 불가 →
+        // 직전 유효 상태 유지하고 노이즈가 히스토리/캘리브레이션에 섞이지 않게 조기 반환
+        if (deviceMoving) {
+            return GazeResult(state = lastValidGazeState, saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
         }
 
         // === 1. One Euro Filter 적용 후 홍채 좌표 ===
@@ -154,8 +164,11 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
 
         // === 3. Head Pose (간이 Yaw/Pitch 추정) ===
-        val yaw = estimateYaw(landmarks)
-        val pitch = estimatePitch(landmarks)
+        // 거치 각도(폰을 삐딱하게 둠)로 인한 면내 회전(in-plane roll)을 양안 라인 각도로
+        // 직접 측정해 yaw/pitch 축 혼선을 제거. landmark 공간에서 측정하므로 가속도계 축 의존성 없음.
+        val rawYaw = estimateYaw(landmarks)
+        val rawPitch = estimatePitch(landmarks)
+        val (yaw, pitch) = decoupleRoll(landmarks, rawYaw, rawPitch)
 
         // === [모듈 2] 탈출 트리거 작동 여부 확인 및 버퍼 갱신 ===
         gracePeriodBuffer.updateOrResetBuffer(now, yaw, pitch)
@@ -360,6 +373,32 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         } else 0f
     }
 
+    /**
+     * 면내 회전(roll) 보정: 양안 외측 라인의 이미지 내 기울기로 면내 회전을 측정해
+     * (yaw, pitch) 측정값을 얼굴 자체 좌표계로 역회전시킨다. 폰을 삐딱하게 거치하거나
+     * 고개를 기울였을 때 yaw↔pitch 축이 섞여 오판하는 것을 방지한다.
+     */
+    private fun decoupleRoll(
+        landmarks: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>,
+        yaw: Float,
+        pitch: Float
+    ): Pair<Float, Float> {
+        val dx = landmarks[263].x() - landmarks[33].x()  // 좌안 외측 - 우안 외측
+        val dy = landmarks[263].y() - landmarks[33].y()
+        if (abs(dx) < 1e-5f && abs(dy) < 1e-5f) return yaw to pitch
+
+        val roll = atan2(dy, dx)  // 라디안. 정면 수평이면 ~0
+        // 과도 보정 방지: ±35°로 클램프
+        val maxRoll = Math.toRadians(35.0).toFloat()
+        val clamped = roll.coerceIn(-maxRoll, maxRoll)
+
+        val cosR = cos(-clamped)
+        val sinR = sin(-clamped)
+        val deYaw = yaw * cosR - pitch * sinR
+        val dePitch = yaw * sinR + pitch * cosR
+        return deYaw to dePitch
+    }
+
     private fun calculateCurrentSigma(leftIris: PointF): Float {
         if (history.size < 2) return 0f
         val meanX = history.map { it.leftIris.x }.average()
@@ -376,10 +415,12 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         isCalibrating = false
         if (calibrationSamples.isEmpty()) return
 
-        baselineSigma = calibrationSamples.map { it.sigma }.average().toFloat()
-        baselineEar = calibrationSamples.map { it.ear }.average().toFloat()
-        baselineYaw = calibrationSamples.map { it.yaw }.average().toFloat()
-        baselinePitch = calibrationSamples.map { it.pitch }.average().toFloat()
+        // 단순 평균은 캘리브레이션 5초 중 한 번의 시선 이탈에도 baseline이 통째로 오염됨.
+        // median + IQR(1.5×) 펜스로 이상치를 제거한 robust 평균 사용 → 삐딱한 거치에서도 안정.
+        baselineSigma = robustMean(calibrationSamples.map { it.sigma })
+        baselineEar = robustMean(calibrationSamples.map { it.ear })
+        baselineYaw = robustMean(calibrationSamples.map { it.yaw })
+        baselinePitch = robustMean(calibrationSamples.map { it.pitch })
 
         // Baseline 기반 동적 임계값 설정
         if (baselineSigma > 0.001f) {
@@ -419,6 +460,23 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         val dx = p1.x - p2.x
         val dy = p1.y - p2.y
         return sqrt(dx * dx + dy * dy)
+    }
+
+    /** median + IQR(1.5×) 펜스로 이상치를 제거한 robust 평균. 표본이 적으면 단순 평균. */
+    private fun robustMean(values: List<Float>): Float {
+        if (values.isEmpty()) return 0f
+        if (values.size < 4) return values.average().toFloat()
+
+        val sorted = values.sorted()
+        val q1 = sorted[sorted.size / 4]
+        val q3 = sorted[sorted.size * 3 / 4]
+        val iqr = q3 - q1
+        val lo = q1 - 1.5f * iqr
+        val hi = q3 + 1.5f * iqr
+
+        val filtered = sorted.filter { it in lo..hi }
+        return if (filtered.isEmpty()) sorted[sorted.size / 2]  // fallback: median
+               else filtered.average().toFloat()
     }
 
     // ==========================================

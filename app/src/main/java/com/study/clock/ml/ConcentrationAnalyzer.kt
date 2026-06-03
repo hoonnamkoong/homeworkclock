@@ -10,6 +10,7 @@ import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import com.study.clock.concentration.config.AnalysisConfig
 import com.study.clock.concentration.engine.ConcentrationManager
 import com.study.clock.concentration.engine.GazeState
+import com.study.clock.concentration.engine.ImuSensorTracker
 import com.study.clock.ml.VisionOrchestrator
 import com.study.clock.ml.VisionResult
 
@@ -22,6 +23,9 @@ class ConcentrationAnalyzer(
 
     private val concentrationManager = ConcentrationManager(config)
     private var distractionStartTime = 0L
+
+    // 기기 기울기/움직임 추적 (거치 각도 보정용). 기존엔 구현돼 있으나 미연결 상태였음.
+    private val imuTracker = ImuSensorTracker(context).also { it.start() }
 
     // 최신 Hand, Body 및 Object 상태 (스레드 안전성 고려)
     @Volatile var isHandDetected: Boolean = false
@@ -51,7 +55,8 @@ class ConcentrationAnalyzer(
                     result.faceResult,
                     writingActivity,
                     result.hasPose,
-                    result.handCentroid
+                    result.handCentroid,
+                    imuTracker.isMoving
                 )
                 
                 // 역발상 페널티 및 긍정적 보상 (2초 유예 적용)
@@ -137,6 +142,7 @@ class ConcentrationAnalyzer(
     }
 
     fun release() {
+        imuTracker.stop()
         visionOrchestrator.release()
     }
 }
