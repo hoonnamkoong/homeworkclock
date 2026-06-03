@@ -821,7 +821,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
         // Head Pose 임계값 (역발상 로직 적용)
         private const val YAW_DISTRACTED_THRESHOLD = 15f    // 좌우 15도
-        private const val PITCH_LOOKING_PHONE_THRESHOLD = -5f  // 정면(폰) 응시 페널티 기준
+        private const val PITCH_LOOKING_PHONE_THRESHOLD = 20f  // 고개를 크게 들어 위(폰/딴 곳)를 볼 때만 페널티 (음수=책상 응시=공부)
 
         // PERCLOS 임계값
         private const val PERCLOS_DROWSY_THRESHOLD = 0.3f   // 1분 내 30% 이상 눈감김
