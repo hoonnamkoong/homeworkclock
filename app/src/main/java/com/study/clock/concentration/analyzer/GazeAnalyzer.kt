@@ -308,6 +308,10 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 우선순위 0: 졸음 (고개 끄덕임 패턴). 깊은 공부 자세보다 먼저 판정.
         if (isNodding) return "DROWSY"
 
+        // 우선순위 1: 발화(떠들기) — 입이 반복적으로 열림. 공부 중 대화는 주의 분산.
+        // 깊은 공부 자세(FOCUSED) 판정보다 먼저 검사해야 고개 숙여 필기하며 떠드는 경우도 잡힌다.
+        if (isTalking) return "DISTRACTED"
+
         val isDeepStudyPose = pitch < -15f
 
         // === [모듈 3] 고개 깊게 숙임 자세 시, 상황별 가중치 몰입 스코어 판단 ===
@@ -318,9 +322,6 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
                 return "FOCUSED"
             }
         }
-
-        // 우선순위 1: 발화(떠들기) — 입이 반복적으로 열림. 공부 중 대화는 주의 분산.
-        if (isTalking) return "DISTRACTED"
 
         // 우선순위 2: 고개 방향 이탈 — 지속적일 때만 페널티, 순간적 움직임(글랜스/목 스트레칭)은 무시
         // (기존 if/else 양쪽이 동일한 죽은 코드였음. sudden=일시적이므로 페널티 제외하도록 의도 복원)
