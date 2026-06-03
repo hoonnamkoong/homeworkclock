@@ -71,6 +71,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val pitchYawChangeFilter = PitchYawChangeFilter()
     private val adaptiveCalibration = AdaptiveCalibration()
     private val handMovementTracker = HandMovementTracker()
+    private val nodDetector = NodDetector()
+    private val mouthActivityDetector = MouthActivityDetector()
 
     data class GazeData(
         val timestamp: Long,
@@ -105,13 +107,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
         // === [모듈 1] 얼굴 미감지 시 스마트 프레임 유예 버퍼 처리 ===
         if (result == null || result.faceLandmarks().isEmpty()) {
-            // 몸통이 감지되면 사용자가 여전히 앉아있다는 뜻 → ABSENT 판정 지연
-            val writingActivityAdjusted = if (bodyDetected) writingActivity + 0.5f else writingActivity
-            val bufferedResult = gracePeriodBuffer.handleFaceAbsent(now, writingActivityAdjusted)
-            if (bufferedResult != null) {
-                return bufferedResult
-            }
-            return GazeResult(state = "ABSENT", saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
+            // 몸통이 감지되면 자리에는 있으나 얼굴이 프레임을 벗어난 것(자세 이탈) → OUT_OF_FRAME,
+            // 몸통도 없으면 부재 → ABSENT
+            return gracePeriodBuffer.handleFaceAbsent(now, bodyDetected)
         }
 
         val landmarks = result.faceLandmarks()[0]
@@ -200,11 +198,6 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             return GazeResult(state = "CALIBRATING", saccadeRate = 0f, deviation = 0f, ear = ear, yaw = yaw, pitch = pitch)
         }
 
-        // === 6. PERCLOS 계산 (1분간 눈감김 비율) ===
-        val perclos = if (earHistory.isNotEmpty()) {
-            earHistory.count { it.isClosed }.toFloat() / earHistory.size
-        } else 0f
-
         // === 7. I-VT 속도 기반 Saccade Rate ===
         val eyeDistance = distance(leftIris, rightIris)
         val scale = if (eyeDistance > 0) eyeDistance else 1.0f
@@ -235,16 +228,25 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         val isPitchChangeSudden = pitchYawChangeFilter.isPitchChangeSudden(now)
         val isYawChangeSudden = pitchYawChangeFilter.isYawChangeSudden(now)
 
+        // 졸음: EAR/PERCLOS(각도 민감) 대신 고개 끄덕임(느린 하강→급반동) 패턴으로 판별
+        nodDetector.update(now, relativePitch)
+        val isNodding = nodDetector.isNodding()
+
+        // 발화(떠들기): 입 종횡비(MAR) 반복 개방 → DISTRACTED
+        val mar = calculateMar(landmarks)
+        mouthActivityDetector.update(now, mar)
+        val isTalking = mouthActivityDetector.isTalking()
+
         var state = determineState(
             saccadeRate = saccadeRate,
             sigma = normalizedSigma,
-            ear = ear,
-            perclos = perclos,
             yaw = relativeYaw,
             pitch = relativePitch,
             writingActivity = writingActivity,
             isPitchChangeSudden = isPitchChangeSudden,
-            isYawChangeSudden = isYawChangeSudden
+            isYawChangeSudden = isYawChangeSudden,
+            isNodding = isNodding,
+            isTalking = isTalking
         )
 
         // 일시적인 깜빡임/감김(1000ms 미만)에 대한 노이즈 필터 적용
@@ -295,14 +297,17 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private fun determineState(
         saccadeRate: Float,
         sigma: Float,
-        ear: Float,
-        perclos: Float,
         yaw: Float,
         pitch: Float,
         writingActivity: Float,
         isPitchChangeSudden: Boolean = false,
-        isYawChangeSudden: Boolean = false
+        isYawChangeSudden: Boolean = false,
+        isNodding: Boolean = false,
+        isTalking: Boolean = false
     ): String {
+        // 우선순위 0: 졸음 (고개 끄덕임 패턴). 깊은 공부 자세보다 먼저 판정.
+        if (isNodding) return "DROWSY"
+
         val isDeepStudyPose = pitch < -15f
 
         // === [모듈 3] 고개 깊게 숙임 자세 시, 상황별 가중치 몰입 스코어 판단 ===
@@ -314,8 +319,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             }
         }
 
-        // 우선순위 1: 졸음 (PERCLOS > 20% 또는 EAR 장시간 저하)
-        if (perclos > PERCLOS_DROWSY_THRESHOLD) return "DROWSY"
+        // 우선순위 1: 발화(떠들기) — 입이 반복적으로 열림. 공부 중 대화는 주의 분산.
+        if (isTalking) return "DISTRACTED"
 
         // 우선순위 2: 고개 방향 이탈 — 지속적일 때만 페널티, 순간적 움직임(글랜스/목 스트레칭)은 무시
         // (기존 if/else 양쪽이 동일한 죽은 코드였음. sudden=일시적이므로 페널티 제외하도록 의도 복원)
@@ -360,6 +365,19 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         val vertical2 = distance(p3, p5)
         val horizontal = distance(p1, p4)
         return if (horizontal > 0) (vertical1 + vertical2) / (2f * horizontal) else 0f
+    }
+
+    /** MAR(Mouth Aspect Ratio) = 입 세로 높이 / 입 가로 너비. 발화 시 반복적으로 커짐. */
+    private fun calculateMar(
+        landmarks: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>
+    ): Float {
+        val upper = PointF(landmarks[13].x(), landmarks[13].y())   // 윗입술 중앙
+        val lower = PointF(landmarks[14].x(), landmarks[14].y())   // 아랫입술 중앙
+        val left = PointF(landmarks[61].x(), landmarks[61].y())    // 왼 입꼬리
+        val right = PointF(landmarks[291].x(), landmarks[291].y()) // 오른 입꼬리
+        val vertical = distance(upper, lower)
+        val horizontal = distance(left, right)
+        return if (horizontal > 0) vertical / horizontal else 0f
     }
 
     /** 간이 Yaw 추정: 코 끝과 양쪽 눈 중점의 수평 편차 비율 */
@@ -462,6 +480,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         gracePeriodBuffer.reset()
         pitchYawChangeFilter.reset()
         handMovementTracker.reset()
+        nodDetector.reset()
+        mouthActivityDetector.reset()
         blinkTimestamps.clear()
         eyeClosedStartTime = 0L
         lastValidGazeState = "FOCUSED"
@@ -506,20 +526,14 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         private var consecutiveMissedFrames = 0  // 연속 미감지 프레임 카운트
         private val ABSENT_THRESHOLD_FRAMES = 3  // 일시적 카메라 프레임 드롭(~100-300ms)만 보호
 
-        fun handleFaceAbsent(now: Long, writingActivity: Float): GazeResult? {
+        fun handleFaceAbsent(now: Long, bodyDetected: Boolean): GazeResult {
             consecutiveMissedFrames++
 
-            // 3프레임 이상 연속 미감지 = 즉시 부재 판정
+            // 3프레임 이상 연속 미감지 → 몸통 있으면 OUT_OF_FRAME(자세 이탈), 없으면 ABSENT(부재)
             // (기존엔 30프레임 동안 직전 상태(FOCUSED)를 반환해 까만 화면에서 점수가 상승하는 버그가 있었음)
             if (consecutiveMissedFrames >= ABSENT_THRESHOLD_FRAMES) {
-                return GazeResult(
-                    state = "ABSENT",
-                    saccadeRate = 0f,
-                    deviation = 0f,
-                    ear = 0f,
-                    yaw = 0f,
-                    pitch = 0f
-                )
+                val state = if (bodyDetected) "OUT_OF_FRAME" else "ABSENT"
+                return GazeResult(state = state, saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
             }
 
             // 3프레임 미만: 카메라 프레임 드롭으로 간주하여 직전 상태 유지
@@ -546,7 +560,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
 
         fun cacheValidState(state: String, pitch: Float) {
-            if (state != "ABSENT") {
+            if (state != "ABSENT" && state != "OUT_OF_FRAME") {
                 lastKnownValidState = state
                 lastKnownValidPitch = pitch
             }
@@ -809,6 +823,90 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
     }
 
+    /**
+     * 모듈 8: 고개 끄덕임(졸음) 감지기.
+     * EAR/PERCLOS(각도 민감) 대신 pitch 시계열의 "느린 하강 → 빠른 반동" 사이클을 센다.
+     * 느린 EMA를 baseline으로 두어 지속적인 공부 자세(고개 숙임)는 제외하고,
+     * baseline 대비 일시적 droop 후 빠른 회복(끄덕임)만 카운트. 30초 내 2회 이상이면 졸음.
+     */
+    private class NodDetector {
+        private var emaPitch = Float.NaN
+        private var drooping = false
+        private var droopStartTime = 0L
+        private val nodTimestamps = mutableListOf<Long>()
+
+        fun update(now: Long, pitch: Float) {
+            if (emaPitch.isNaN()) { emaPitch = pitch; return }
+            val baseline = emaPitch
+            emaPitch += EMA_ALPHA * (pitch - emaPitch)  // 느린 baseline 추종
+
+            val droopDelta = baseline - pitch  // 고개가 baseline보다 숙여지면 양수
+            if (!drooping) {
+                if (droopDelta > NOD_DROOP_DEG) { drooping = true; droopStartTime = now }
+            } else {
+                if (pitch >= baseline - NOD_DROOP_DEG * 0.4f) {
+                    // 회복: droop이 빠르게(졸다 깬 듯) 되돌아옴 → 끄덕임 1회
+                    if (now - droopStartTime <= NOD_RECOVER_MS) nodTimestamps.add(now)
+                    drooping = false
+                } else if (now - droopStartTime > NOD_RECOVER_MS) {
+                    // 지속적 droop = 공부 자세, 끄덕임 아님 → 리셋
+                    drooping = false
+                }
+            }
+            nodTimestamps.removeAll { now - it > NOD_WINDOW_MS }
+        }
+
+        fun isNodding(): Boolean = nodTimestamps.size >= NOD_COUNT_THRESHOLD
+
+        fun reset() {
+            emaPitch = Float.NaN
+            drooping = false
+            droopStartTime = 0L
+            nodTimestamps.clear()
+        }
+
+        companion object {
+            private const val EMA_ALPHA = 0.005f        // 느린 baseline (1분 단위 적응)
+            private const val NOD_DROOP_DEG = 12f       // baseline 대비 숙임 임계
+            private const val NOD_RECOVER_MS = 2500L    // 이 시간 내 회복해야 끄덕임으로 인정
+            private const val NOD_WINDOW_MS = 30_000L
+            private const val NOD_COUNT_THRESHOLD = 2
+        }
+    }
+
+    /**
+     * 모듈 9: 발화(떠들기) 감지기.
+     * MAR(입 종횡비)이 2초 윈도우에서 임계값을 반복적으로 넘으면(상향 교차 3회+) 발화로 간주.
+     * 하품(지속적 개방)이나 정지 상태는 교차가 적어 제외됨.
+     */
+    private class MouthActivityDetector {
+        private val samples = mutableListOf<Pair<Long, Float>>()
+
+        fun update(now: Long, mar: Float) {
+            samples.add(now to mar)
+            samples.removeAll { now - it.first > WINDOW_MS }
+        }
+
+        fun isTalking(): Boolean {
+            if (samples.size < 5) return false
+            var crossings = 0
+            for (i in 1 until samples.size) {
+                if (samples[i - 1].second < MAR_OPEN_THRESHOLD && samples[i].second >= MAR_OPEN_THRESHOLD) {
+                    crossings++
+                }
+            }
+            return crossings >= TALK_CROSSINGS
+        }
+
+        fun reset() { samples.clear() }
+
+        companion object {
+            private const val WINDOW_MS = 2000L
+            private const val MAR_OPEN_THRESHOLD = 0.35f  // 입 개방 임계 (튜닝 대상)
+            private const val TALK_CROSSINGS = 3          // 2초 내 개방 반복 횟수
+        }
+    }
+
     companion object {
         // EAR 랜드마크 인덱스 (MediaPipe 478-point)
         private val LEFT_EYE_INDICES = intArrayOf(33, 159, 158, 133, 153, 145)
@@ -824,9 +922,6 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // Head Pose 임계값 (역발상 로직 적용)
         private const val YAW_DISTRACTED_THRESHOLD = 15f    // 좌우 15도
         private const val PITCH_LOOKING_PHONE_THRESHOLD = 20f  // 고개를 크게 들어 위(폰/딴 곳)를 볼 때만 페널티 (음수=책상 응시=공부)
-
-        // PERCLOS 임계값
-        private const val PERCLOS_DROWSY_THRESHOLD = 0.3f   // 1분 내 30% 이상 눈감김
 
         // 상황별 기여도 가중치 상수
         private const val WEIGHT_DEEP_POSE = 0.4f           // 숙임 시 머리 안정도 비중 (40%)

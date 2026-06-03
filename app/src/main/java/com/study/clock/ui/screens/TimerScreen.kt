@@ -134,11 +134,12 @@ fun TimerScreen(
                     ) {
                         // 1. 가로형 컴팩트 TopBar 카드
                         val borderColor = when (concentrationState) {
-                            "FOCUSED" -> FocusGreen
-                            "THINKING" -> FocusYellow
+                            "FOCUSED", "ACTIVE_NOTE_TAKING" -> FocusGreen
+                            "THINKING", "BALANCED_ADJUSTING" -> FocusYellow
                             "SPACING_OUT" -> FocusYellow
                             "DISTRACTED" -> FocusRed
-                            "DROWSY" -> FocusRed
+                            "DROWSY", "FALLING_ASLEEP" -> FocusRed
+                            "OUT_OF_FRAME" -> FocusYellow
                             "ABSENT" -> FocusGray
                             else -> FocusGray
                         }
@@ -591,6 +592,39 @@ fun TimerScreen(
             }
         }
 
+        // 자세 이탈(OUT_OF_FRAME) 안내 배너 — 자리엔 있으나 얼굴이 프레임을 벗어난 경우
+        val isOutOfFrame = concentrationState == "OUT_OF_FRAME"
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isRunning && isOutOfFrame,
+            enter = fadeIn(animationSpec = tween(300)),
+            exit = fadeOut(animationSpec = tween(500)),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(FocusYellow.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = if (isLandscape) 20.dp else 80.dp)
+                        .clip(RoundedCornerShape(32.dp))
+                        .background(TextPrimary.copy(alpha = 0.85f))
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "몸을 움직이지 말고 바른 자세로 학습하세요",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        letterSpacing = 0.5.sp
+                    )
+                }
+            }
+        }
+
         // 절전 모드 오버레이
         if (isSleepMode) {
             Box(
@@ -712,11 +746,12 @@ fun TimerTopBar(
     onConcentrationResult: (com.study.clock.ml.ConcentrationOutput) -> Unit = {}
 ) {
     val borderColor = when (concentrationState) {
-        "FOCUSED" -> FocusGreen
-        "THINKING" -> FocusYellow
+        "FOCUSED", "ACTIVE_NOTE_TAKING" -> FocusGreen
+        "THINKING", "BALANCED_ADJUSTING" -> FocusYellow
         "SPACING_OUT" -> FocusYellow
         "DISTRACTED" -> FocusRed
-        "DROWSY" -> FocusRed
+        "DROWSY", "FALLING_ASLEEP" -> FocusRed
+        "OUT_OF_FRAME" -> FocusYellow
         "ABSENT" -> FocusGray
         else -> FocusGray
     }
@@ -1146,12 +1181,16 @@ private fun formatTime(seconds: Long): String {
 }
 
 private fun concentrationLabel(state: String): String = when (state) {
-    "FOCUSED"      -> "집중 중"
-    "THINKING"     -> "생각 중"
-    "SPACING_OUT"  -> "멍 때리는 중"
-    "DISTRACTED"   -> "주의 분산"
-    "DROWSY"       -> "졸음"
-    "ABSENT"       -> "자리 비움"
-    "CALIBRATING"  -> "보정 중"
-    else           -> state
+    "FOCUSED"            -> "집중 중"
+    "ACTIVE_NOTE_TAKING" -> "필기 중"
+    "THINKING"           -> "생각 중"
+    "BALANCED_ADJUSTING" -> "자세 조정"
+    "SPACING_OUT"        -> "멍 때리는 중"
+    "DISTRACTED"         -> "주의 분산"
+    "DROWSY"             -> "졸음"
+    "FALLING_ASLEEP"     -> "수면"
+    "OUT_OF_FRAME"       -> "자세 이탈"
+    "ABSENT"             -> "자리 비움"
+    "CALIBRATING"        -> "보정 중"
+    else                 -> state
 }

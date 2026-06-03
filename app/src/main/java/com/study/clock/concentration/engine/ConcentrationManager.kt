@@ -16,6 +16,7 @@ enum class GazeState(val score: Int) {
     MAINTAINING(70),
     CALIBRATING(70),
     ERROR(70),
+    OUT_OF_FRAME(45),
     DISTRACTED(30),
     DROWSY(20),
     FALLING_ASLEEP(10),
@@ -90,6 +91,7 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             "DISTRACTED" -> 25f + q * 15f            // 25~40
             "BALANCED_ADJUSTING" -> 55f + q * 20f    // 55~75
             "MAINTAINING" -> 60f + q * 15f           // 60~75
+            "OUT_OF_FRAME" -> 45f                    // 자리엔 있으나 얼굴 이탈 — 0점 아닌 완만 감점
             "CALIBRATING", "ERROR" -> 70f            // 중립
             "THINKING", "FOCUSED", "ACTIVE_NOTE_TAKING" -> 60f + q * 40f  // 60~100
             else -> 60f + q * 40f
@@ -105,7 +107,8 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
         if (raw == candidateState) candidateCount++ else { candidateState = raw; candidateCount = 1 }
 
-        val needed = if (raw == "ABSENT") 1 else DWELL_FRAMES
+        // ABSENT/OUT_OF_FRAME은 상위(GracePeriodBuffer)에서 이미 디바운스되므로 즉시 확정
+        val needed = if (raw == "ABSENT" || raw == "OUT_OF_FRAME") 1 else DWELL_FRAMES
         if (candidateCount >= needed) {
             committedState = raw
             candidateState = ""
