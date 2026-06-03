@@ -119,7 +119,8 @@ fun TimerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(padding)
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                        .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.safeDrawing)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
