@@ -1,6 +1,7 @@
 package com.study.clock.ui.screens
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.view.WindowManager
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -74,6 +75,14 @@ fun TimerScreen(
 
     LaunchedEffect(Unit) {
         permissionLauncher.launch(android.Manifest.permission.CAMERA)
+    }
+
+    // 타이머 화면 진입 시 가로 강제 — 거치대 사용 시나리오 최적화
+    DisposableEffect(Unit) {
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
     }
 
     DisposableEffect(isRunning) {
