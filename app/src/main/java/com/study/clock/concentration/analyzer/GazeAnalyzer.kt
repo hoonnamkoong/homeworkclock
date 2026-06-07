@@ -73,6 +73,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val handMovementTracker = HandMovementTracker()
     private val nodDetector = NodDetector()
     private val mouthActivityDetector = MouthActivityDetector()
+    private val focusBaseline = FocusBaseline()
 
     data class GazeData(
         val timestamp: Long,
@@ -109,7 +110,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         if (result == null || result.faceLandmarks().isEmpty()) {
             // 몸통이 감지되면 자리에는 있으나 얼굴이 프레임을 벗어난 것(자세 이탈) → OUT_OF_FRAME,
             // 몸통도 없으면 부재 → ABSENT
-            return gracePeriodBuffer.handleFaceAbsent(now, bodyDetected)
+            return gracePeriodBuffer.handleFaceAbsent(now, bodyDetected, writingActivity)
         }
 
         val landmarks = result.faceLandmarks()[0]
@@ -171,6 +172,12 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         val rawPitch = estimatePitch(landmarks)
         val (yaw, pitch) = decoupleRoll(landmarks, rawYaw, rawPitch)
 
+        // 항목 6: degenerate 랜드마크에서 나오는 비정상 각도(|각도|>90°)는 측정 신뢰 불가 →
+        // 캘리브레이션/히스토리/끄덕임 오염 전에 차단하고 직전 유효 상태 유지(deviceMoving과 동일).
+        if (!ConcentrationRules.isValidHeadPose(yaw, pitch)) {
+            return GazeResult(state = lastValidGazeState, saccadeRate = 0f, deviation = 0f, ear = ear, yaw = 0f, pitch = 0f)
+        }
+
         // === [모듈 2] 탈출 트리거 작동 여부 확인 및 버퍼 갱신 ===
         gracePeriodBuffer.updateOrResetBuffer(now, yaw, pitch)
 
@@ -230,12 +237,15 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
         // 졸음: EAR/PERCLOS(각도 민감) 대신 고개 끄덕임(느린 하강→급반동) 패턴으로 판별
         nodDetector.update(now, relativePitch)
-        val isNodding = nodDetector.isNodding()
 
         // 발화(떠들기): 입 종횡비(MAR) 반복 개방 → DISTRACTED
         val mar = calculateMar(landmarks)
         mouthActivityDetector.update(now, mar)
         val isTalking = mouthActivityDetector.isTalking()
+
+        // 항목 10: 집중 baseline 대비 시선 이탈(위로 뜸 / 좌우로 돌아봄). baseline 준비 전엔 0(딴짓 없음).
+        val pitchDevUp = if (focusBaseline.isReady) relativePitch - focusBaseline.pitch else 0f
+        val yawDevAbs = if (focusBaseline.isReady) abs(relativeYaw - focusBaseline.yaw) else 0f
 
         var state = determineState(
             saccadeRate = saccadeRate,
@@ -245,22 +255,34 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             writingActivity = writingActivity,
             isPitchChangeSudden = isPitchChangeSudden,
             isYawChangeSudden = isYawChangeSudden,
-            isNodding = isNodding,
-            isTalking = isTalking
+            nodCount = nodDetector.count(),
+            earOpen = ear >= ConcentrationRules.EAR_OPEN,
+            isTalking = isTalking,
+            pitchDevUp = pitchDevUp,
+            yawDevAbs = yawDevAbs
         )
 
         // 일시적인 깜빡임/감김(1000ms 미만)에 대한 노이즈 필터 적용
         // 정상적인 눈 깜빡임 구간 동안은 몰입 스코어(lastValidGazeState)를 보존하여 오판율 제로화
         if (isClosed && eyeClosedStartTime != 0L) {
             val closedDuration = now - eyeClosedStartTime
-            if (closedDuration >= 3000L) {
-                // 3초 이상 눈 감고 있으면 즉시 수면 판정
+            // Phase 1 보수화: 3초 단독 판정 폐지. 장시간 눈감김 + 머리 정지 + 무필기 +
+            // 눈 거의 정지 + (책상 응시 필기 자세 아님) 복합조건 모두 충족 시에만 수면.
+            val headStability = headPoseStabilizer.calculateHeadStability(history)
+            if (ConcentrationRules.isFallingAsleep(
+                    closedDuration, saccadeRate, writingActivity,
+                    headStability, relativePitch < -15f)) {
                 state = "FALLING_ASLEEP"
             } else if (closedDuration < 1000L) {
                 state = lastValidGazeState
             }
         } else if (!isClosed) {
             lastValidGazeState = state
+        }
+
+        // 항목 10: 필기(확실한 집중) 프레임의 자세만 baseline에 반영 → 딴짓에 절대 안 끌려감.
+        if (writingActivity >= ConcentrationRules.WRITING_MIN) {
+            focusBaseline.observeWriting(relativePitch, relativeYaw)
         }
 
         // 다음 유예 버퍼를 위한 상태 캐싱 (보정된 각도인 relativePitch 적용)
@@ -291,7 +313,14 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             writingQuality = writingQuality,
             engagementQuality = engagementQuality,
             blinkRate = blinkRate,
-            mar = mar
+            mar = mar,
+            writingActivity = writingActivity,
+            handCentroidX = handCentroid?.x ?: -1f,
+            handCentroidY = handCentroid?.y ?: -1f,
+            baselinePitch = focusBaseline.pitch,
+            baselineYaw = focusBaseline.yaw,
+            pitchDevUp = pitchDevUp,
+            yawDevAbs = yawDevAbs
         )
     }
 
@@ -303,15 +332,24 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         writingActivity: Float,
         isPitchChangeSudden: Boolean = false,
         isYawChangeSudden: Boolean = false,
-        isNodding: Boolean = false,
-        isTalking: Boolean = false
+        nodCount: Int = 0,
+        earOpen: Boolean = false,
+        isTalking: Boolean = false,
+        pitchDevUp: Float = 0f,
+        yawDevAbs: Float = 0f
     ): String {
-        // 우선순위 0: 졸음 (고개 끄덕임 패턴). 깊은 공부 자세보다 먼저 판정.
-        if (isNodding) return "DROWSY"
+        // 우선순위 0: 졸음 — Phase 1 보수화. 명백한 끄덕임이 충분하고 긍정 신호(눈 활발/열림/필기)가
+        // 없을 때만 졸음. (docs/fixme_list.md 항목 0)
+        if (ConcentrationRules.isDrowsy(nodCount, saccadeRate, earOpen, writingActivity)) return "DROWSY"
 
         // 우선순위 1: 발화(떠들기) — 입이 반복적으로 열림. 공부 중 대화는 주의 분산.
         // 깊은 공부 자세(FOCUSED) 판정보다 먼저 검사해야 고개 숙여 필기하며 떠드는 경우도 잡힌다.
         if (isTalking) return "DISTRACTED"
+
+        // 우선순위 2: 필기 우선(항목 3). 펜이 노트에 닿아 필기 중(item 8로 게이트됨)이면
+        // 고개 각도·부호와 무관하게 집중으로 본다. relativePitch 부호가 세션마다 뒤집혀
+        // 책상 응시를 "위를 봄(딴짓)"으로 오판하던 문제(예: session_175014)를 차단.
+        if (writingActivity >= ConcentrationRules.WRITING_MIN) return "FOCUSED"
 
         val isDeepStudyPose = pitch < -15f
 
@@ -324,18 +362,14 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             }
         }
 
-        // 우선순위 2: 고개 방향 이탈 — 지속적일 때만 페널티, 순간적 움직임(글랜스/목 스트레칭)은 무시
-        // (기존 if/else 양쪽이 동일한 죽은 코드였음. sudden=일시적이므로 페널티 제외하도록 의도 복원)
-        val isPitchedUp = pitch > PITCH_LOOKING_PHONE_THRESHOLD   // 위쪽(폰/딴 곳) 응시
-        val isYawTurned = abs(yaw) > YAW_DISTRACTED_THRESHOLD     // 좌우 고개 돌림
-
-        if (isPitchedUp && !isPitchChangeSudden) {
-            // 지속적으로 위를 응시 = 딴짓
+        // 우선순위 3: 시선 이탈(항목 10) — baseline 대비 위로 크게 뜨거나(폰/TV) 좌우로 크게 돌면(옆/뒤·대화)
+        // 딴짓. 부호 의존 절대임계 대신 baseline 상대 편차 사용(항목 3 부호 문제 해소).
+        // 순간 글랜스(목 스트레칭 등)는 축별 sudden 필터로 제외 — pitch는 pitch-sudden, yaw는 yaw-sudden.
+        // (한 축의 순간 움직임이 다른 축의 지속 이탈을 가리지 않도록 분리)
+        val pitchDistracted = ConcentrationRules.isPitchDistracted(pitchDevUp) && !isPitchChangeSudden
+        val yawDistracted = ConcentrationRules.isYawDistracted(yawDevAbs) && !isYawChangeSudden
+        if (pitchDistracted || yawDistracted) {
             return "DISTRACTED"
-        }
-        if (isYawTurned && !isYawChangeSudden) {
-            // 지속적인 고개 돌림 = 주의 분산
-            return "BALANCED_ADJUSTING"
         }
 
         // 우선순위 3: 시선 기반 판별 (필기량으로 미세 보정)
@@ -484,6 +518,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         handMovementTracker.reset()
         nodDetector.reset()
         mouthActivityDetector.reset()
+        focusBaseline.reset()
         blinkTimestamps.clear()
         eyeClosedStartTime = 0L
         lastValidGazeState = "FOCUSED"
@@ -526,19 +561,18 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         private var lastKnownValidState = "FOCUSED"
         private var lastKnownValidPitch = 0f
         private var consecutiveMissedFrames = 0  // 연속 미감지 프레임 카운트
-        private val ABSENT_THRESHOLD_FRAMES = 3  // 일시적 카메라 프레임 드롭(~100-300ms)만 보호
 
-        fun handleFaceAbsent(now: Long, bodyDetected: Boolean): GazeResult {
+        fun handleFaceAbsent(now: Long, bodyDetected: Boolean, writingActivity: Float): GazeResult {
             consecutiveMissedFrames++
 
-            // 3프레임 이상 연속 미감지 → 몸통 있으면 OUT_OF_FRAME(자세 이탈), 없으면 ABSENT(부재)
-            // (기존엔 30프레임 동안 직전 상태(FOCUSED)를 반환해 까만 화면에서 점수가 상승하는 버그가 있었음)
-            if (consecutiveMissedFrames >= ABSENT_THRESHOLD_FRAMES) {
-                val state = if (bodyDetected) "OUT_OF_FRAME" else "ABSENT"
-                return GazeResult(state = state, saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
+            // 항목 7: 손이 노트 위(필기)면 얼굴이 가려져도 부재 아님(HOLD). 검은 화면(손·몸통 없음)만 ABSENT.
+            val isWriting = writingActivity >= ConcentrationRules.WRITING_MIN
+            val decision = ConcentrationRules.faceAbsentState(consecutiveMissedFrames, isWriting, bodyDetected)
+            if (decision != "HOLD") {
+                return GazeResult(state = decision, saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
             }
 
-            // 3프레임 미만: 카메라 프레임 드롭으로 간주하여 직전 상태 유지
+            // HOLD: 카메라 프레임 드롭 또는 필기 중 가림 → 직전 유효 상태 유지
             return GazeResult(
                 state = lastKnownValidState,
                 saccadeRate = 0f,
@@ -826,6 +860,44 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     }
 
     /**
+     * 모듈 9: 집중 자세 baseline (항목 10).
+     * **필기(펜이 노트에 닿아 움직이는) 프레임 = 확실한 집중**의 자세만 모아 median으로 baseline을 잡는다.
+     * 필기 프레임만 쓰므로 딴짓(놀이·먹기·옆보기)이 아무리 많아도 baseline이 오염되지 않는다.
+     * (시간상 "초기"가 아니라 "필기 여부"로 거르는 게 핵심 — 딴짓이 초기에 와도 안전.)
+     * 이 baseline 대비 시선이 위로 뜨거나(폰/TV) 좌우로 크게 돌면(옆/뒤) 딴짓으로 판정.
+     */
+    private class FocusBaseline {
+        private val pitchSamples = ArrayList<Float>()
+        private val yawSamples = ArrayList<Float>()
+        var pitch = Float.NaN
+            private set
+        var yaw = Float.NaN
+            private set
+
+        val isReady: Boolean get() = pitchSamples.size >= MIN_SAMPLES
+
+        /** 필기로 확인된 집중 프레임에서만 호출. */
+        fun observeWriting(relPitch: Float, relYaw: Float) {
+            pitchSamples.add(relPitch); yawSamples.add(relYaw)
+            if (pitchSamples.size > MAX_SAMPLES) { pitchSamples.removeAt(0); yawSamples.removeAt(0) }
+            if (pitchSamples.size >= MIN_SAMPLES) {
+                pitch = median(pitchSamples); yaw = median(yawSamples)
+            }
+        }
+
+        private fun median(v: List<Float>): Float {
+            val s = v.sorted(); return s[s.size / 2]
+        }
+
+        fun reset() { pitchSamples.clear(); yawSamples.clear(); pitch = Float.NaN; yaw = Float.NaN }
+
+        companion object {
+            private const val MIN_SAMPLES = 30   // 이만큼 필기 표본이 모이면 baseline 확정(~2-3초 필기)
+            private const val MAX_SAMPLES = 300  // 최근 필기 표본만 유지(자세 변화 추종)
+        }
+    }
+
+    /**
      * 모듈 8: 고개 끄덕임(졸음) 감지기.
      * EAR/PERCLOS(각도 민감) 대신 pitch 시계열의 "느린 하강 → 빠른 반동" 사이클을 센다.
      * 느린 EMA를 baseline으로 두어 지속적인 공부 자세(고개 숙임)는 제외하고,
@@ -858,7 +930,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             nodTimestamps.removeAll { now - it > NOD_WINDOW_MS }
         }
 
-        fun isNodding(): Boolean = nodTimestamps.size >= NOD_COUNT_THRESHOLD
+        fun count(): Int = nodTimestamps.size
 
         fun reset() {
             emaPitch = Float.NaN
@@ -872,7 +944,6 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             private const val NOD_DROOP_DEG = 12f       // baseline 대비 숙임 임계
             private const val NOD_RECOVER_MS = 2500L    // 이 시간 내 회복해야 끄덕임으로 인정
             private const val NOD_WINDOW_MS = 30_000L
-            private const val NOD_COUNT_THRESHOLD = 2
         }
     }
 
@@ -941,5 +1012,13 @@ data class GazeResult(
     val writingQuality: Float = 0f,      // 손 움직임 품질 (0-1)
     val engagementQuality: Float = 0f,   // 연속 집중도 품질 (0-1) — 점수 환산의 입력
     val blinkRate: Float = 0f,           // 분당 깜빡임 횟수
-    val mar: Float = 0f                  // 입 종횡비 (발화 분석/튜닝용)
+    val mar: Float = 0f,                 // 입 종횡비 (발화 분석/튜닝용)
+    // 항목 10 실측 검증용 신호
+    val writingActivity: Float = 0f,     // 필기(펜이 노트에 닿음) 1.0/0.0
+    val handCentroidX: Float = -1f,      // 손 무게중심 x (없으면 -1)
+    val handCentroidY: Float = -1f,      // 손 무게중심 y (없으면 -1)
+    val baselinePitch: Float = Float.NaN, // 집중 baseline pitch (필기 자세 median)
+    val baselineYaw: Float = Float.NaN,   // 집중 baseline yaw
+    val pitchDevUp: Float = 0f,          // baseline 대비 위로 이탈
+    val yawDevAbs: Float = 0f            // baseline 대비 좌우 이탈 크기
 )

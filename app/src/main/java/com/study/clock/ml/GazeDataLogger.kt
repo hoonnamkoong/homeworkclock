@@ -350,6 +350,17 @@ object GazeDataLogger {
                     put("blink", signals.blinkRate)         // 분당 깜빡임
                     put("mar", signals.mar)                 // 입 종횡비
                     put("wq", signals.writingQuality)       // 필기 품질
+
+                    // 항목 10 실측 검증용: 필기 앵커 + baseline + 시선 편차
+                    put("writing", signals.writingActivity)     // 펜이 노트에 닿음(필기) 1/0
+                    put("hand_x", signals.handCentroidX)        // 손 무게중심 x (없으면 -1)
+                    put("hand_y", signals.handCentroidY)        // 손 무게중심 y
+                    if (!signals.baselinePitch.isNaN()) {
+                        put("base_pitch", signals.baselinePitch) // 집중 baseline pitch
+                        put("base_yaw", signals.baselineYaw)     // 집중 baseline yaw
+                    }
+                    put("pitch_dev", signals.pitchDevUp)        // baseline 대비 위로 이탈
+                    put("yaw_dev", signals.yawDevAbs)           // baseline 대비 좌우 이탈
                 }
 
                 if (result != null && result.faceLandmarks().isNotEmpty()) {

@@ -333,7 +333,9 @@ class TelegramShareManager(
 
     fun getPairingDeepLink(): String {
         val code = pairingCode.value
-        return "https://t.me/studyclocktg_bot?start=$code"
+        // startgroup: 부모가 링크를 누르면 봇을 그룹에 추가하고, 추가 즉시
+        // 해당 그룹에 /start <code>가 자동 전송되어 그룹 chat_id로 페어링된다.
+        return "https://t.me/Studytimer_Telegrambot?startgroup=$code"
     }
 
     fun cancelPairing() {

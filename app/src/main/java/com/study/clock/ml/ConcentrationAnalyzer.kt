@@ -19,7 +19,8 @@ data class ConcentrationOutput(
     val state: String,
     val score: Int,
     val faceResult: FaceLandmarkerResult?,
-    val signals: com.study.clock.concentration.analyzer.GazeResult? = null
+    val signals: com.study.clock.concentration.analyzer.GazeResult? = null,
+    val isDeviceMoving: Boolean = false  // 기기가 실제로 움직이는지(IMU 기반) 여부
 )
 
 class ConcentrationAnalyzer(
@@ -55,8 +56,11 @@ class ConcentrationAnalyzer(
                 isBodyDetected = result.hasPose
                 latestObjects = result.objects
 
-                // 손이 감지되면 필기 활동(Writing Activity)으로 간주하여 1.0f 전달
-                val writingActivity = if (isHandDetected) 1.0f else 0.0f
+                // 항목 8: 손이 노트(화면 하단)에 있을 때만 필기로 인정. 공중에서 펜을 휘두르는 건 필기 아님.
+                val penOnNotebook = result.handCentroid?.let {
+                    com.study.clock.concentration.analyzer.ConcentrationRules.isPenOnNotebook(it.y)
+                } ?: false
+                val writingActivity = if (isHandDetected && penOnNotebook) 1.0f else 0.0f
 
                 // 집중도 엔진 처리 (몸통 감지 정보, 손 무게중심 정보도 전달)
                 val gazeResult = concentrationManager.processResult(
@@ -79,9 +83,9 @@ class ConcentrationAnalyzer(
                         if (hasDistractingObject) {
                             // 폰이나 노트북을 2초 이상 사용 시 확실한 딴짓
                             gazeResult.state = GazeState.DISTRACTED.name
-                        } else if (isHandDetected) {
+                        } else if (isHandDetected && penOnNotebook) {
                             if (gazeResult.state == GazeState.FOCUSED.name || gazeResult.state == GazeState.BALANCED_ADJUSTING.name) {
-                                // 집중 상태에서 손이 2초 이상 인식되면 필기 중으로 간주하여 보상
+                                // 집중 상태에서 손이 노트 위에 2초 이상 인식되면 필기 중으로 간주하여 보상
                                 gazeResult.state = GazeState.ACTIVE_NOTE_TAKING.name
                             } else if (gazeResult.state == GazeState.MAINTAINING.name || gazeResult.state == GazeState.DISTRACTED.name) {
                                 // 딴짓 중 손이 올라오면 (예: 턱 괴기) 강등
@@ -101,7 +105,7 @@ class ConcentrationAnalyzer(
                     gazeResult,
                     accumulate = !imuTracker.isMoving
                 )
-                onResult(ConcentrationOutput(frame.state, frame.score, result.faceResult, gazeResult))
+                onResult(ConcentrationOutput(frame.state, frame.score, result.faceResult, gazeResult, imuTracker.isMoving))
             }
             is VisionResult.Error -> {
                 // 비전 엔진 오류 무시 또는 처리

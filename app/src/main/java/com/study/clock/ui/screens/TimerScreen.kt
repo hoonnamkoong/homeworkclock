@@ -1,7 +1,6 @@
 package com.study.clock.ui.screens
 
 import android.app.Activity
-import android.content.pm.ActivityInfo
 import android.view.WindowManager
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -77,14 +76,6 @@ fun TimerScreen(
         permissionLauncher.launch(android.Manifest.permission.CAMERA)
     }
 
-    // 타이머 화면 진입 시 가로 강제 — 거치대 사용 시나리오 최적화
-    DisposableEffect(Unit) {
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
-
     DisposableEffect(isRunning) {
         if (isRunning) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
@@ -144,19 +135,6 @@ fun TimerScreen(
                             else -> FocusGray
                         }
 
-                        val lsCtx = LocalContext.current
-                        val lsRotation = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                            lsCtx.display?.rotation
-                        } else {
-                            @Suppress("DEPRECATION")
-                            (lsCtx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
-                        }
-                        val lsPreviewRotation = when (lsRotation) {
-                            android.view.Surface.ROTATION_90  ->  90f
-                            android.view.Surface.ROTATION_270 -> -90f
-                            else -> 0f
-                        }
-
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -197,7 +175,7 @@ fun TimerScreen(
                                             )
                                             Text(
                                                 text = "상태: ${concentrationLabel(concentrationState)}",
-                                                color = borderColor,
+                                                color = TextPrimary,
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -210,7 +188,7 @@ fun TimerScreen(
                                 if (hasCameraPermission) {
                                     Box(
                                         modifier = Modifier
-                                            .size(48.dp)
+                                            .size(96.dp)
                                             .clip(CircleShape)
                                             .background(borderColor.copy(alpha = 0.15f))
                                             .border(2.dp, borderColor, CircleShape)
@@ -220,7 +198,6 @@ fun TimerScreen(
                                         CameraPreview(
                                             config = viewModel.analysisConfig,
                                             isLoggingEnabled = isLoggingEnabled,
-                                            previewRotationDegrees = lsPreviewRotation,
                                             onConcentrationResult = { result ->
                                                 viewModel.handleConcentrationResult(result)
                                             }
@@ -663,25 +640,105 @@ fun TimerScreen(
     }
 }
 
+/**
+ * 카메라 프리뷰. showGuide=true면 알고리즘에 최적인 거치 각도를 유도하는 반투명 사람 실루엣을
+ * 오버레이한다(얼굴이 중앙~약간 위, 정면). 사용자가 실루엣에 맞춰 거치하면 검출 안정·각도 일관성↑.
+ */
 @Composable
 fun CameraPreview(
     config: com.study.clock.concentration.config.AnalysisConfig = com.study.clock.concentration.config.AnalysisConfig.DEFAULT,
     isLoggingEnabled: Boolean = false,
-    previewRotationDegrees: Float = 0f,
+    showGuide: Boolean = true,
+    onMountGuidance: (String?) -> Unit = {},
+    onMountChanged: (String?) -> Unit = {},
+    onAutoCalibrated: () -> Unit = {},
     onConcentrationResult: (com.study.clock.ml.ConcentrationOutput) -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val cameraProviderFuture = remember { androidx.camera.lifecycle.ProcessCameraProvider.getInstance(context) }
-    
-    val analyzer = remember(config, isLoggingEnabled) { 
+
+    // 거치 정렬 안내(실루엣 색 피드백용). null이면 정렬 양호.
+    var guidance by remember { mutableStateOf<String?>("얼굴이 보이도록 카메라 앞에 앉아 주세요") }
+
+    // 아이디어 5: 세션 중 거치/자세 변경 감지용 기준값 (양안 거리·얼굴 중심)
+    var baselineEyeSpan by remember { mutableStateOf<Float?>(null) }
+    var baselineFaceCenter by remember { mutableStateOf<Float?>(null) }
+    var mountChangedBanner by remember { mutableStateOf<String?>(null) }
+    // 아이디어 3: 정렬+필기 자동 캘리브레이션 배너
+    var autoCalibrated by remember { mutableStateOf(false) }
+
+    // 센서 방향 추종으로 실시간 갱신할 use-case 참조 (항목 1) — analyzer 람다가 참조하므로 먼저 선언
+    val previewRef = remember { mutableStateOf<androidx.camera.core.Preview?>(null) }
+    val analysisRef = remember { mutableStateOf<androidx.camera.core.ImageAnalysis?>(null) }
+
+    val analyzer = remember(config, isLoggingEnabled) {
         com.study.clock.ml.ConcentrationAnalyzer(context, config, isLoggingEnabled) { result ->
+            val (g, eyeSpan, centerY) = computeMountGuidanceEx(result.faceResult)
+            guidance = g
+            onMountGuidance(g)
+
+            // 아이디어 6/5: eyeSpan·중심으로 거치 변경 감지
+            if (eyeSpan != null && centerY != null) {
+                val span = baselineEyeSpan
+                val center = baselineFaceCenter
+                if (span == null) {
+                    // 정렬 완료 시 기준 확정
+                    if (g == null) { baselineEyeSpan = eyeSpan; baselineFaceCenter = centerY }
+                } else {
+                    val spanDelta = kotlin.math.abs(eyeSpan - span)
+                    val posDelta = if (center != null) kotlin.math.abs(centerY - center) else 0f
+                    if (com.study.clock.concentration.analyzer.ConcentrationRules.isMountChanged(spanDelta, posDelta)) {
+                        // 센서가 튀면(기기 움직임) 거치 변경, 아니면 자세 변경으로 간주
+                        if (result.isDeviceMoving) {
+                            mountChangedBanner = "거치가 바뀌었어요"
+                        } else if (mountChangedBanner == null) {
+                            mountChangedBanner = "자세를 바로 해주세요"
+                        }
+                    } else {
+                        mountChangedBanner = null
+                    }
+                }
+            }
+            // 원형 프리뷰 안에 그리면 글이 잘리므로, 안내는 콜백으로 부모 카드(전체폭)에서 렌더한다.
+            onMountChanged(mountChangedBanner)
+
+            // 아이디어 3: 정렬+필기 → 자동 캘리브레이션 (한 번만)
+            if (!autoCalibrated) {
+                val isWriting = result.signals?.writingActivity ?: 0f >= 0.5f
+                if (com.study.clock.concentration.analyzer.ConcentrationRules
+                        .isAutoCalibrationReady(g == null, isWriting)) {
+                    autoCalibrated = true
+                    onAutoCalibrated()
+                }
+            }
+
+            // 화면 회전(180° 뒤집힘 포함)은 OrientationEventListener가 단일 소스로 관리한다.
+            // (얼굴-어깨 기반 추정 보정은 깊은 필기 자세에서 오작동하고 센서 회전과 충돌해 제거)
+
             onConcentrationResult(result)
         }
     }
 
     DisposableEffect(Unit) {
+        // 항목 1: 단말의 물리적 방향(가속도)을 추종해 targetRotation 갱신. 거꾸로/옆 거치도 보정 →
+        // MediaPipe가 항상 똑바로 된 얼굴을 받아 180° 반전 시 검출 실패(ABSENT)가 사라진다.
+        val orientationListener = object : android.view.OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == android.view.OrientationEventListener.ORIENTATION_UNKNOWN) return
+                val rotation = when (orientation) {
+                    in 45 until 135 -> android.view.Surface.ROTATION_270
+                    in 135 until 225 -> android.view.Surface.ROTATION_180
+                    in 225 until 315 -> android.view.Surface.ROTATION_90
+                    else -> android.view.Surface.ROTATION_0
+                }
+                previewRef.value?.targetRotation = rotation
+                analysisRef.value?.targetRotation = rotation
+            }
+        }
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
         onDispose {
+            orientationListener.disable()
             analyzer.release()
         }
     }
@@ -693,44 +750,110 @@ fun CameraPreview(
         (context.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
     }
 
-    AndroidView(
-        factory = { ctx ->
-            androidx.camera.view.PreviewView(ctx).apply {
-                implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
-                val executor = androidx.core.content.ContextCompat.getMainExecutor(ctx)
-                cameraProviderFuture.addListener({
-                    val cameraProvider = cameraProviderFuture.get()
-                    val preview = androidx.camera.core.Preview.Builder()
-                        .setTargetRotation(displayRotation)
-                        .build().also { it.setSurfaceProvider(surfaceProvider) }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { ctx ->
+                androidx.camera.view.PreviewView(ctx).apply {
+                    implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
+                    val executor = androidx.core.content.ContextCompat.getMainExecutor(ctx)
+                    cameraProviderFuture.addListener({
+                        val cameraProvider = cameraProviderFuture.get()
+                        val preview = androidx.camera.core.Preview.Builder()
+                            .setTargetRotation(displayRotation)
+                            .build().also { it.setSurfaceProvider(surfaceProvider) }
 
-                    val imageAnalysis = androidx.camera.core.ImageAnalysis.Builder()
-                        .setTargetResolution(config.targetResolution)
-                        .setTargetRotation(displayRotation)
-                        .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                        .also { it.setAnalyzer(executor, analyzer) }
+                        val imageAnalysis = androidx.camera.core.ImageAnalysis.Builder()
+                            .setTargetResolution(config.targetResolution)
+                            .setTargetRotation(displayRotation)
+                            .setBackpressureStrategy(androidx.camera.core.ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                            .also { it.setAnalyzer(executor, analyzer) }
 
-                    try {
-                        cameraProvider.unbindAll()
-                        cameraProvider.bindToLifecycle(
-                            lifecycleOwner,
-                            androidx.camera.core.CameraSelector.DEFAULT_FRONT_CAMERA,
-                            preview,
-                            imageAnalysis
-                        )
-                    } catch (e: Exception) { e.printStackTrace() }
-                }, executor)
+                        previewRef.value = preview
+                        analysisRef.value = imageAnalysis
+
+                        try {
+                            cameraProvider.unbindAll()
+                            cameraProvider.bindToLifecycle(
+                                lifecycleOwner,
+                                androidx.camera.core.CameraSelector.DEFAULT_FRONT_CAMERA,
+                                preview,
+                                imageAnalysis
+                            )
+                        } catch (e: Exception) { e.printStackTrace() }
+                    }, executor)
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(Color.DarkGray)
+        )
+
+        if (showGuide) {
+            // 최적 거치 유도용 반투명 사람 실루엣. 정렬되면 초록, 어깋나면 흰색.
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val cx = w / 2f
+                val guide = if (guidance == null) Color(0xFF4CAF50) else Color.White.copy(alpha = 0.55f)
+                val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                    width = w * 0.018f, cap = StrokeCap.Round
+                )
+                // 머리
+                drawCircle(
+                    color = guide,
+                    radius = w * 0.16f,
+                    center = Offset(cx, h * 0.40f),
+                    style = stroke
+                )
+                // 어깔 (목→양 어깔 공선)
+                val shoulders = Path().apply {
+                    moveTo(w * 0.16f, h * 1.02f)
+                    quadraticBezierTo(w * 0.30f, h * 0.66f, cx, h * 0.66f)
+                    quadraticBezierTo(w * 0.70f, h * 0.66f, w * 0.84f, h * 1.02f)
+                }
+                drawPath(path = shoulders, color = guide, style = stroke)
             }
-        },
-        update = { view ->
-            view.rotation = previewRotationDegrees
-        },
-        modifier = Modifier
-            .size(50.dp)
-            .clip(CircleShape)
-            .background(Color.DarkGray)
+        }
+
+        // 거치/자세 변경·자동 캘리브레이션 안내는 부모 카드에서 전체폭으로 렌더(원에 잘리지 않도록).
+    }
+}
+
+
+/**
+ * 얼굴 랜드마크 bbox + 양안 거리(eyeSpan)로 거치 정렬 안내 메시지를 산애(Triple).
+ * 아이디어 6: bbox 폭 대신 양안 거리(landmarks[33]~[263] x 간격)로 가깝게/멀리 안내.
+ * 반환: Triple(guidance, eyeSpan, faceCenterY). 정렬 양호면 guidance==null.
+ */
+private fun computeMountGuidanceEx(
+    faceResult: com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult?
+): Triple<String?, Float?, Float?> {
+    val faces = faceResult?.faceLandmarks()
+    if (faces.isNullOrEmpty()) {
+        return Triple(
+            com.study.clock.concentration.analyzer.ConcentrationRules.mountGuidance(false, 0f, 0f, 0f),
+            null, null
+        )
+    }
+    val lm = faces[0]
+    var minX = 1f; var maxX = 0f; var minY = 1f; var maxY = 0f
+    for (p in lm) {
+        minX = minOf(minX, p.x()); maxX = maxOf(maxX, p.x())
+        minY = minOf(minY, p.y()); maxY = maxOf(maxY, p.y())
+    }
+    // 아이디어 6: 양안 거리 = 좌안 외측(33) ~ 우안 외측(263) x 좌표 간격
+    val eyeSpan = if (lm.size > 263) kotlin.math.abs(lm[263].x() - lm[33].x()) else null
+    val centerY = (minY + maxY) / 2f
+    val guidance = com.study.clock.concentration.analyzer.ConcentrationRules.mountGuidance(
+        faceFound = true,
+        centerX = (minX + maxX) / 2f,
+        centerY = centerY,
+        widthFrac = maxX - minX,
+        eyeSpan = eyeSpan
     )
+    return Triple(guidance, eyeSpan, centerY)
 }
 
 @Composable
@@ -756,19 +879,9 @@ fun TimerTopBar(
         else -> FocusGray
     }
 
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val tbRotation = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-        ctx.display?.rotation
-    } else {
-        @Suppress("DEPRECATION")
-        (ctx.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay.rotation
-    }
-    val previewRotation = when (tbRotation) {
-        android.view.Surface.ROTATION_90  ->  90f
-        android.view.Surface.ROTATION_270 -> -90f
-        android.view.Surface.ROTATION_180 -> 180f
-        else -> 0f
-    }
+    var mountGuidance by remember { mutableStateOf<String?>(null) }
+    var mountNotice by remember { mutableStateOf<String?>(null) }   // 거치/자세 변경 안내
+    var calibrated by remember { mutableStateOf(false) }            // 집중 기준 확정 여부
 
     Column(
         modifier = Modifier
@@ -800,7 +913,7 @@ fun TimerTopBar(
             if (hasCameraPermission) {
                 Box(
                     modifier = Modifier
-                        .size(54.dp)
+                        .size(108.dp)
                         .clip(CircleShape)
                         .background(borderColor.copy(alpha = 0.15f))
                         .border(2.dp, borderColor, CircleShape)
@@ -810,7 +923,9 @@ fun TimerTopBar(
                     CameraPreview(
                         config = analysisConfig,
                         isLoggingEnabled = isLoggingEnabled,
-                        previewRotationDegrees = previewRotation,
+                        onMountGuidance = { mountGuidance = it },
+                        onMountChanged = { mountNotice = it },
+                        onAutoCalibrated = { calibrated = true },
                         onConcentrationResult = onConcentrationResult
                     )
                 }
@@ -827,6 +942,47 @@ fun TimerTopBar(
             }
         }
 
+        // 거치 정렬/자세 변경 안내 배너 — 프리뷰 원에 가리지 않도록 카드 전체폭. 정렬 안내 우선.
+        val notice = mountGuidance ?: mountNotice
+        if (hasCameraPermission && notice != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(FocusYellow.copy(alpha = 0.35f))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("📷", fontSize = 15.sp)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = notice,
+                    color = TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        // 집중 기준 확정 확인 배너
+        if (hasCameraPermission && calibrated) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(FocusGreen.copy(alpha = 0.35f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "✓ 집중 기준 확정",
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
         if (currentTask != null) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -834,14 +990,14 @@ fun TimerTopBar(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(4.dp)
+                        .size(6.dp)
                         .clip(CircleShape)
                         .background(borderColor)
                 )
                 Text(
                     text = "상태: ${concentrationLabel(concentrationState)}",
-                    color = borderColor,
-                    fontSize = 11.sp,
+                    color = TextPrimary,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

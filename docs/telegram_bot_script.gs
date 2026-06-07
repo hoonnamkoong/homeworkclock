@@ -221,6 +221,23 @@ function doGet(e) {
 }
 
 // ============================
+// 학생 앱에서 호출하는 사진 전송 API (POST)
+// sendPhoto는 쿼리스트링으로 base64 이미지를 보낼 수 없어 doPost로 받는다.
+// ============================
+function doPost(e) {
+  try {
+    const body = JSON.parse(e.postData.contents);
+    if (body.action === 'sendPhoto') {
+      const result = sendTelegramPhoto(body.chatId, body.caption || '', body.imageData);
+      return jsonResponse(result);
+    }
+    return jsonResponse({ success: false, error: 'unknown_action' });
+  } catch (err) {
+    return jsonResponse({ success: false, error: 'bad_request' });
+  }
+}
+
+// ============================
 // 유틸리티
 // ============================
 function sendTelegram(chatId, text) {
@@ -229,6 +246,27 @@ function sendTelegram(chatId, text) {
     contentType: 'application/json',
     payload: JSON.stringify({ chat_id: chatId, text: text })
   });
+}
+
+// base64 JPEG을 multipart로 텔레그램 sendPhoto에 전송한다.
+// 텔레그램 sendPhoto는 base64를 직접 받지 못하므로 Blob(multipart)로 보낸다.
+function sendTelegramPhoto(chatId, caption, imageData) {
+  if (!chatId || !imageData) {
+    return { success: false, error: 'missing_params' };
+  }
+  const blob = Utilities.newBlob(
+    Utilities.base64Decode(imageData), 'image/jpeg', 'chart.jpg'
+  );
+  const response = UrlFetchApp.fetch(`${TELEGRAM_API}/sendPhoto`, {
+    method: 'post',
+    payload: { chat_id: String(chatId), caption: caption, photo: blob },
+    muteHttpExceptions: true
+  });
+  const data = JSON.parse(response.getContentText());
+  if (data.ok) return { success: true };
+  // 봇 차단(403) 시 앱이 해당 연결을 차단 처리하도록 신호를 보낸다.
+  if (data.error_code === 403) return { success: false, error: 'blocked_by_user' };
+  return { success: false, error: data.description || 'telegram_error' };
 }
 
 function generateCode() {
