@@ -74,6 +74,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val nodDetector = NodDetector()
     private val mouthActivityDetector = MouthActivityDetector()
     private val focusBaseline = FocusBaseline()
+    private val drowsinessTracker = DrowsinessTracker()
 
     data class GazeData(
         val timestamp: Long,
@@ -85,7 +86,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     )
 
     private data class EarSample(val timestamp: Long, val ear: Float, val isClosed: Boolean)
-    private data class CalibrationSample(val sigma: Float, val ear: Float, val yaw: Float, val pitch: Float)
+    private data class CalibrationSample(val sigma: Float, val ear: Float, val yaw: Float, val pitch: Float, val velocity: Float = 0f)
 
     /**
      * 필기 활동량(writingActivity) 보조 지표를 수용하도록 analyze 확장
@@ -188,7 +189,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // === 5. 백그라운드 캘리브레이션 (사용자 모르게 자연스럽게 수집) ===
         if (isCalibrating) {
             val sigma = calculateCurrentSigma(leftIris)
-            adaptiveCalibration.collectSilent(now, CalibrationSample(sigma, ear, yaw, pitch))
+            // saccade 속도 임계 캘리브레이션용: 현재 프레임 홍채 속도(saccade 루프와 동일 정의)도 수집.
+            val vel = currentFrameVelocity()
+            adaptiveCalibration.collectSilent(now, CalibrationSample(sigma, ear, yaw, pitch, vel))
 
             if (adaptiveCalibration.isComplete()) {
                 // 수집된 샘플을 calibrationSamples에 복사
@@ -262,22 +265,31 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             yawDevAbs = yawDevAbs
         )
 
-        // 일시적인 깜빡임/감김(1000ms 미만)에 대한 노이즈 필터 적용
-        // 정상적인 눈 깜빡임 구간 동안은 몰입 스코어(lastValidGazeState)를 보존하여 오판율 제로화
-        if (isClosed && eyeClosedStartTime != 0L) {
-            val closedDuration = now - eyeClosedStartTime
-            // Phase 1 보수화: 3초 단독 판정 폐지. 장시간 눈감김 + 머리 정지 + 무필기 +
-            // 눈 거의 정지 + (책상 응시 필기 자세 아님) 복합조건 모두 충족 시에만 수면.
-            val headStability = headPoseStabilizer.calculateHeadStability(history)
-            if (ConcentrationRules.isFallingAsleep(
-                    closedDuration, saccadeRate, writingActivity,
-                    headStability, relativePitch < -15f)) {
-                state = "FALLING_ASLEEP"
-            } else if (closedDuration < 1000L) {
-                state = lastValidGazeState
-            }
+        // === 졸음/수면: 옛날 즉시-nod 방식을 "긴 윈도우 누적 + 정지 게이트"로 교체 ===
+        // 졸음은 수 초 단위로 발생하지 않는다는 가정 하에, 정지·무활동 상태의 눈감김이 긴 윈도우(45s)에
+        // 지속 누적(PERCLOS)될 때만 DROWSY로 본다. 순간 감김·독서(고개 움직임)에는 발화하지 않는다.
+        // (임계는 추후 실제 EAR 로그로 튜닝. 구조상 옛날 방식보다 훨씬 보수적.)
+        val closedDuration = if (isClosed && eyeClosedStartTime != 0L) now - eyeClosedStartTime else 0L
+        val headStability = headPoseStabilizer.calculateHeadStability(history)
+        val stillEnough = headStability < ConcentrationRules.SLEEP_HEAD_STILL_STD
+        val awakeSignal = writingActivity >= ConcentrationRules.WRITING_MIN
+
+        // 깜빡임 노이즈 필터: 단기 감김(<1s)은 직전 유효 상태 보존
+        if (isClosed && closedDuration in 1L until 1000L) {
+            state = lastValidGazeState
         } else if (!isClosed) {
             lastValidGazeState = state
+        }
+
+        // 졸음 누적기는 매 프레임 갱신(윈도우 시간 일관성 유지)
+        val drowsyAccumulated = drowsinessTracker.update(now, isClosed, stillEnough, awakeSignal)
+        if (state != "OUT_OF_FRAME") {
+            if (ConcentrationRules.isFallingAsleep(
+                    closedDuration, saccadeRate, writingActivity, headStability, relativePitch < -15f)) {
+                state = "FALLING_ASLEEP"   // 수면: 정지 + 6초 연속 감김 (기존 보수적 복합조건 유지)
+            } else if (drowsyAccumulated) {
+                state = "DROWSY"           // 졸음: 정지·무활동에서 45s 윈도우 PERCLOS 누적
+            }
         }
 
         // 항목 10: 필기(확실한 집중) 프레임의 자세만 baseline에 반영 → 딴짓에 절대 안 끌려감.
@@ -338,9 +350,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         pitchDevUp: Float = 0f,
         yawDevAbs: Float = 0f
     ): String {
-        // 우선순위 0: 졸음 — Phase 1 보수화. 명백한 끄덕임이 충분하고 긍정 신호(눈 활발/열림/필기)가
-        // 없을 때만 졸음. (docs/fixme_list.md 항목 0)
-        if (ConcentrationRules.isDrowsy(nodCount, saccadeRate, earOpen, writingActivity)) return "DROWSY"
+        // 졸음 판정은 여기(매 프레임 즉시)에서 제거하고 analyze()의 긴 윈도우 누적(DrowsinessTracker)으로
+        // 이관했다. 끄덕임 단독 판정이 독서 중 고개 까딱임을 졸음으로 오판하던 문제를 해소.
 
         // 우선순위 1: 발화(떠들기) — 입이 반복적으로 열림. 공부 중 대화는 주의 분산.
         // 깊은 공부 자세(FOCUSED) 판정보다 먼저 검사해야 고개 숙여 필기하며 떠드는 경우도 잡힌다.
@@ -375,11 +386,17 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 우선순위 3: 시선 기반 판별 (필기량으로 미세 보정)
         // 안정된 시선은 집중 독서/사고로 간주. 기존엔 isSpacingOut(⊂isThinking)이 먼저 걸려
         // 집중 독서가 MAINTAINING(70)으로 강등됐음 → 멍때림 판정은 Phase 3 연속점수에서 재도입
+        //
+        // [데이터 수정] sigma 단독(시선분산) 딴짓 판정 폐지.
+        //  - 이 분기는 위의 pitch/yaw baseline 이탈 검사를 통과한 뒤에야 도달 = 시선이 이미 baseline에
+        //    머문 상태. 그 상태의 높은 sigma는 "책상 응시 독서 중 줄 훑기"이지 딴짓이 아님.
+        //  - 실측(session_20260607_162539)에서 saccadeRate가 ~15로 포화돼 saccade 게이트가 무력화,
+        //    sigma 단일 임계가 독서를 반복적으로 DISTRACTED로 뒤집어 점수 급락을 유발(DISTRACTED의 72%).
+        //  - 분산은 engagementQuality의 stability 항으로 이미 연속 감점되므로, 25~40 밴드로의 하드 전환
+        //    대신 점수로 완만 반영. 실제 딴짓(폰/TV 위 응시·옆 돌아봄)은 위 pitch/yaw·객체 검출이 담당.
         val isThinking = saccadeRate < 0.5f && sigma < sigmaThinking
-        val isGazeDistracted = saccadeRate >= 1.0f && sigma > sigmaDistracted
 
         return when {
-            isGazeDistracted && writingActivity < 0.3f -> "DISTRACTED"
             isThinking -> "THINKING"
             else -> "FOCUSED"
         }
@@ -464,6 +481,18 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         return deYaw to dePitch
     }
 
+    /** 직전 두 히스토리 프레임의 홍채 속도(정규화/초). saccade 루프와 동일 정의(좌+우 변위 / 홍채간거리 / dt). */
+    private fun currentFrameVelocity(): Float {
+        if (history.size < 2) return 0f
+        val a = history[history.size - 2]
+        val b = history[history.size - 1]
+        val dt = (b.timestamp - a.timestamp) / 1000f
+        if (dt <= 0f) return 0f
+        val scale = distance(b.leftIris, b.rightIris).let { if (it > 0f) it else 1f }
+        val dist = distance(a.leftIris, b.leftIris) + distance(a.rightIris, b.rightIris)
+        return (dist / scale) / dt
+    }
+
     private fun calculateCurrentSigma(leftIris: PointF): Float {
         if (history.size < 2) return 0f
         val meanX = history.map { it.leftIris.x }.average()
@@ -496,6 +525,19 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         if (baselineEar > 0.1f) {
             earBlinkThreshold = baselineEar * 0.7f
         }
+
+        // saccade 속도 임계 캘리브레이션 (포화 해소).
+        // 기존 고정값 0.1은 홍채 잔떨림/노이즈 바닥보다 낮아 거의 모든 프레임이 "도약"으로 카운트돼
+        // saccadeRate가 ~15로 포화, 변별력을 잃었음(실측 session_20260607_162539).
+        // 캘리브레이션 구간 홍채 속도의 (median + 1.5×IQR) 이상치 펜스로 임계를 잡아
+        // "고정 응시의 미세 움직임 군집 위로 튀는 진짜 도약"만 카운트하도록 한다(robustMean과 동일 철학).
+        val vels = calibrationSamples.map { it.velocity }.filter { it > 0f }.sorted()
+        if (vels.size >= 10) {
+            val q1 = vels[vels.size / 4]
+            val q3 = vels[vels.size * 3 / 4]
+            val median = vels[vels.size / 2]
+            saccadeVelocityThreshold = (median + 1.5f * (q3 - q1)).coerceIn(0.2f, 8f)
+        }
     }
 
     /**
@@ -519,6 +561,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         nodDetector.reset()
         mouthActivityDetector.reset()
         focusBaseline.reset()
+        drowsinessTracker.reset()
         blinkTimestamps.clear()
         eyeClosedStartTime = 0L
         lastValidGazeState = "FOCUSED"
@@ -977,6 +1020,52 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             private const val WINDOW_MS = 2000L
             private const val MAR_OPEN_THRESHOLD = 0.35f  // 입 개방 임계 (튜닝 대상)
             private const val TALK_CROSSINGS = 3          // 2초 내 개방 반복 횟수
+        }
+    }
+
+    /**
+     * 모듈 10: 졸음 누적 판정기 (긴 윈도우 + 정지 게이트).
+     * 졸음은 수 초 단위로 발생하지 않는다는 가정 하에, **정지·무활동(고개 멈춤·무필기) 상태의 눈감김**이
+     * 긴 윈도우(45s)에 지속적으로 누적될 때만 졸음으로 본다. 진입(70%)/해제(30%) 히스테리시스로 깜빡임을 흡수.
+     * - 독서: 고개가 움직여 정지 게이트(still)에서 탈락 → 누적 안 됨.
+     * - 필기/시선활발: active veto로 즉시 각성.
+     * - 순간 감김: 윈도우 비율이 임계에 못 미쳐 무시.
+     * 임계값(WINDOW/ENTER/EXIT 등)은 실제 EAR 로그 확보 후 데이터로 보정 예정.
+     */
+    private class DrowsinessTracker {
+        // (시각, 게이트통과=정지·무활동, 게이트통과하며 눈감김)
+        private val window = mutableListOf<Triple<Long, Boolean, Boolean>>()
+        private var drowsy = false
+
+        fun update(now: Long, closed: Boolean, still: Boolean, active: Boolean): Boolean {
+            val gated = still && !active
+            window.add(Triple(now, gated, gated && closed))
+            window.removeAll { now - it.first > WINDOW_MS }
+
+            val span = now - window.first().first
+            val gatedCount = window.count { it.second }
+            val closedGated = window.count { it.third }
+            val perclos = if (gatedCount > 0) closedGated.toFloat() / gatedCount else 0f
+            val enoughData = span >= MIN_SPAN_MS && gatedCount >= MIN_GATED
+
+            drowsy = when {
+                active -> false                                  // 각성 신호(필기/시선활발) 즉시 해제
+                !enoughData -> drowsy                            // 관측 부족: 섣불리 발화 않고 직전 유지
+                !drowsy && perclos >= ENTER_PERCLOS -> true      // 진입
+                drowsy && perclos <= EXIT_PERCLOS -> false       // 해제
+                else -> drowsy
+            }
+            return drowsy
+        }
+
+        fun reset() { window.clear(); drowsy = false }
+
+        companion object {
+            private const val WINDOW_MS = 45_000L     // 누적 윈도우 45초
+            private const val MIN_SPAN_MS = 30_000L   // 최소 30초 관측해야 판정
+            private const val MIN_GATED = 150         // 정지·무활동 표본 최소(약 10초@15fps)
+            private const val ENTER_PERCLOS = 0.7f    // 진입: 정지·무활동 시간의 70%가 눈감김
+            private const val EXIT_PERCLOS = 0.3f     // 해제: 30% 이하로 떨어지면
         }
     }
 

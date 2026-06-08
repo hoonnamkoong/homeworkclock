@@ -348,6 +348,7 @@ object GazeDataLogger {
                     put("ryaw", signals.yaw)                // 상대 yaw
                     put("rpitch", signals.pitch)            // 상대 pitch
                     put("blink", signals.blinkRate)         // 분당 깜빡임
+                    put("ear", signals.ear)                 // 눈 종횡비(6점, 좌우 평균) — 졸음 감김 신호 평가용
                     put("mar", signals.mar)                 // 입 종횡비
                     put("wq", signals.writingQuality)       // 필기 품질
 
@@ -366,8 +367,10 @@ object GazeDataLogger {
                 if (result != null && result.faceLandmarks().isNotEmpty()) {
                     val landmarks = result.faceLandmarks()[0]
                     
-                    // 분석에 도움이 되는 핵심 랜드마크들만 샘플링하여 크기 최적화
-                    val keyIndices = listOf(33, 133, 159, 145, 362, 263, 386, 374, 468, 473)
+                    // 분석에 도움이 되는 핵심 랜드마크들만 샘플링하여 크기 최적화.
+                    // 158·153·385·380은 6점 EAR(calculateEar)의 두 번째 수직쌍 — 오프라인에서 기기와 동일한
+                    // EAR 재현 및 고개 각도별 감김 신호(다운캐스트 단축) 검증에 필요해 추가.
+                    val keyIndices = listOf(33, 133, 159, 145, 158, 153, 362, 263, 386, 374, 385, 380, 468, 473)
                     val landmarkArray = JSONArray()
                     
                     for (index in keyIndices) {
