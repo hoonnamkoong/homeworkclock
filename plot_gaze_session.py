@@ -107,6 +107,16 @@ def plot_session(records, session_name, out_path):
 
     fig, ax = plt.subplots(figsize=(16, 6))
 
+    # ── 50프레임마다 보조 세로선 (frame_index 50배수 지점의 시간) ──
+    last_frame = -1
+    for i, fr in enumerate(frames):
+        if fr % 50 == 0 and fr != last_frame:
+            ax.axvline(times[i], color='#cccccc', linewidth=0.6,
+                       linestyle=':', zorder=0)
+            ax.text(times[i], 104, str(fr), fontsize=5.5, color='#aaaaaa',
+                    ha='center', va='top', rotation=90, zorder=0)
+        last_frame = fr
+
     # ── 상태별 컬러로 선분 그리기 ──────────────────────────────
     for i in range(len(records) - 1):
         c = STATE_COLORS.get(states[i], '#888888')
@@ -185,8 +195,7 @@ def plot_session(records, session_name, out_path):
 
 def main():
     base_dirs = [
-        r"C:\Users\Hoon_DT\Downloads\gaze_selected_1780725692527",
-        r"C:\Users\Hoon_DT\Downloads\gaze_selected_1780726384615",
+        r"C:\Users\Hoon_DT\Downloads\gaze_selected_1780925986521",
     ]
 
     for base_dir in base_dirs:
