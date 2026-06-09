@@ -266,7 +266,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         )
 
         // === 졸음/수면: 옛날 즉시-nod 방식을 "긴 윈도우 누적 + 정지 게이트"로 교체 ===
-        // 졸음은 수 초 단위로 발생하지 않는다는 가정 하에, 정지·무활동 상태의 눈감김이 긴 윈도우(45s)에
+        // 졸음은 수 초 단위로 발생하지 않는다는 가정 하에, 정지·무활동 상태의 눈감김이 긴 윈도우(60s)에
         // 지속 누적(PERCLOS)될 때만 DROWSY로 본다. 순간 감김·독서(고개 움직임)에는 발화하지 않는다.
         // (임계는 추후 실제 EAR 로그로 튜닝. 구조상 옛날 방식보다 훨씬 보수적.)
         val closedDuration = if (isClosed && eyeClosedStartTime != 0L) now - eyeClosedStartTime else 0L
@@ -281,15 +281,10 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             lastValidGazeState = state
         }
 
-        // 졸음 누적기는 매 프레임 갱신(윈도우 시간 일관성 유지)
-        val drowsyAccumulated = drowsinessTracker.update(now, isClosed, stillEnough, awakeSignal)
-        if (state != "OUT_OF_FRAME") {
-            if (ConcentrationRules.isFallingAsleep(
-                    closedDuration, saccadeRate, writingActivity, headStability, relativePitch < -15f)) {
-                state = "FALLING_ASLEEP"   // 수면: 정지 + 6초 연속 감김 (기존 보수적 복합조건 유지)
-            } else if (drowsyAccumulated) {
-                state = "DROWSY"           // 졸음: 정지·무활동에서 45s 윈도우 PERCLOS 누적
-            }
+        // 졸음 누적기는 매 프레임 갱신(윈도우 시간 일관성 유지).
+        // 수면(엎드려 잠)은 얼굴이 보이는 이 경로가 아니라 얼굴 미검출 경로(GracePeriodBuffer)에서 판정.
+        if (drowsinessTracker.update(now, isClosed, stillEnough, awakeSignal)) {
+            state = "DROWSY"               // 졸음: 정지·무활동에서 60s 윈도우 PERCLOS 누적
         }
 
         // 항목 10: 필기(확실한 집중) 프레임의 자세만 baseline에 반영 → 딴짓에 절대 안 끌려감.
@@ -604,12 +599,21 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         private var lastKnownValidState = "FOCUSED"
         private var lastKnownValidPitch = 0f
         private var consecutiveMissedFrames = 0  // 연속 미감지 프레임 카운트
+        private var firstMissedTime = 0L         // 얼굴 미검출 시작 시각(엎드려 잠 지속시간 측정용)
 
         fun handleFaceAbsent(now: Long, bodyDetected: Boolean, writingActivity: Float): GazeResult {
             consecutiveMissedFrames++
+            if (consecutiveMissedFrames == 1) firstMissedTime = now
 
             // 항목 7: 손이 노트 위(필기)면 얼굴이 가려져도 부재 아님(HOLD). 검은 화면(손·몸통 없음)만 ABSENT.
             val isWriting = writingActivity >= ConcentrationRules.WRITING_MIN
+
+            // 수면(엎드려 잠): 얼굴(눈)이 책상에 닿아 미검출이 10초+ 지속 + 몸통 있음 + 무필기.
+            // 고개 들어 눈 보이면 얼굴 검출되어 이 경로로 안 옴 → 자동으로 수면 아님.
+            if (ConcentrationRules.isFaceDownAsleep(now - firstMissedTime, bodyDetected, isWriting)) {
+                return GazeResult(state = "FALLING_ASLEEP", saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
+            }
+
             val decision = ConcentrationRules.faceAbsentState(consecutiveMissedFrames, isWriting, bodyDetected)
             if (decision != "HOLD") {
                 return GazeResult(state = decision, saccadeRate = 0f, deviation = 0f, ear = 0f, yaw = 0f, pitch = 0f)
@@ -627,8 +631,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
 
         fun updateOrResetBuffer(now: Long, yaw: Float, pitch: Float) {
-            // 얼굴 감지됨: 연속 미감지 카운트 리셋
+            // 얼굴 감지됨(눈 보임): 연속 미감지 카운트·엎드림 타이머 리셋 → 수면 즉시 해제
             consecutiveMissedFrames = 0
+            firstMissedTime = 0L
             lastFaceDetectedTime = now
 
             // 탈출 트리거: 고개를 들거나 좌우로 크게 회전하면 유예 버퍼 강제 파괴
@@ -650,6 +655,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             lastKnownValidState = "FOCUSED"
             lastKnownValidPitch = 0f
             consecutiveMissedFrames = 0
+            firstMissedTime = 0L
         }
     }
 
@@ -1026,7 +1032,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     /**
      * 모듈 10: 졸음 누적 판정기 (긴 윈도우 + 정지 게이트).
      * 졸음은 수 초 단위로 발생하지 않는다는 가정 하에, **정지·무활동(고개 멈춤·무필기) 상태의 눈감김**이
-     * 긴 윈도우(45s)에 지속적으로 누적될 때만 졸음으로 본다. 진입(70%)/해제(30%) 히스테리시스로 깜빡임을 흡수.
+     * 긴 윈도우(60s)에 지속적으로 누적될 때만 졸음으로 본다. 진입(80%)/해제(30%) 히스테리시스로 깜빡임을 흡수.
      * - 독서: 고개가 움직여 정지 게이트(still)에서 탈락 → 누적 안 됨.
      * - 필기/시선활발: active veto로 즉시 각성.
      * - 순간 감김: 윈도우 비율이 임계에 못 미쳐 무시.
@@ -1061,10 +1067,10 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         fun reset() { window.clear(); drowsy = false }
 
         companion object {
-            private const val WINDOW_MS = 45_000L     // 누적 윈도우 45초
+            private const val WINDOW_MS = 60_000L     // 누적 윈도우 60초
             private const val MIN_SPAN_MS = 30_000L   // 최소 30초 관측해야 판정
             private const val MIN_GATED = 150         // 정지·무활동 표본 최소(약 10초@15fps)
-            private const val ENTER_PERCLOS = 0.7f    // 진입: 정지·무활동 시간의 70%가 눈감김
+            private const val ENTER_PERCLOS = 0.8f    // 진입: 정지·무활동 시간의 80%가 눈감김
             private const val EXIT_PERCLOS = 0.3f     // 해제: 30% 이하로 떨어지면
         }
     }

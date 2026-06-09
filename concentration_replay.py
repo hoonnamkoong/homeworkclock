@@ -5,7 +5,7 @@
 - 로그에 있는 신호(rpitch, saccade, sigma, mar, key_landmarks)로 EAR을 근사 재구성.
 - NodDetector를 Kotlin과 동일하게 포팅.
 - (구) 로직 재현으로 로그 라벨과 상관 확인(하니스 신뢰성).
-- (신) Phase 1 보수화 로직: 졸음/수면 매우 보수적, 딴짓 우선.
+- (신) 재설계 로직(Kotlin 동기화): 졸음=60s PERCLOS, 수면=얼굴 미검출 경로(오프라인 재현 불가).
 - 이미지로 확인한 정답 구간(GROUND_TRUTH)에 대해 자동 채점.
 
 사용: python concentration_replay.py
@@ -159,6 +159,40 @@ class NodDetector:
         return len(self.nods) >= self.NOD_COUNT_THRESHOLD
 
 
+# ── DrowsinessTracker 포팅 (Kotlin과 동일 상수: 60s 윈도우 PERCLOS) ──────────
+class DrowsinessTracker:
+    WINDOW_MS = 60_000      # 누적 윈도우 60초
+    MIN_SPAN_MS = 30_000    # 최소 30초 관측해야 판정
+    MIN_GATED = 150         # 정지·무활동 표본 최소(약 10초@15fps)
+    ENTER_PERCLOS = 0.8     # 진입: 정지·무활동 시간의 80%가 눈감김
+    EXIT_PERCLOS = 0.3      # 해제: 30% 이하로 떨어지면
+
+    def __init__(self):
+        self.window = []  # (t, gated=정지·무활동, gated and closed)
+        self.drowsy = False
+
+    def update(self, now, closed, still, active):
+        gated = still and not active
+        self.window.append((now, gated, gated and closed))
+        self.window = [w for w in self.window if now - w[0] <= self.WINDOW_MS]
+
+        span = now - self.window[0][0]
+        gated_count = sum(1 for w in self.window if w[1])
+        closed_gated = sum(1 for w in self.window if w[2])
+        perclos = closed_gated / gated_count if gated_count > 0 else 0.0
+        enough = span >= self.MIN_SPAN_MS and gated_count >= self.MIN_GATED
+
+        if active:                                          # 각성 신호 즉시 해제
+            self.drowsy = False
+        elif not enough:                                    # 관측 부족: 직전 유지
+            pass
+        elif not self.drowsy and perclos >= self.ENTER_PERCLOS:
+            self.drowsy = True                              # 진입
+        elif self.drowsy and perclos <= self.EXIT_PERCLOS:
+            self.drowsy = False                             # 해제
+        return self.drowsy
+
+
 # ── EAR "감김" 임계 추정: 세션별 열린 눈 EAR 중앙값의 일정 비율 ───────────────
 def closed_threshold(recs):
     ears = sorted(r["ear"] for r in recs if r["ear"] is not None)
@@ -191,74 +225,53 @@ def replay_old(recs):
     return out
 
 
-# ── (신) Phase 1 보수화 로직 ───────────────────────────────────────────────
+# ── (신) 재설계 로직 (Kotlin GazeAnalyzer 동기화) ──────────────────────────
+# - 수면(FALLING_ASLEEP): 얼굴(눈) 미검출 10초+ + 몸통 존재로만 판정 → 얼굴이 보이는
+#   로그 프레임에서는 구조상 발생 불가. 단, 로그에 몸통 검출 신호가 없어 얼굴 미검출
+#   구간을 ABSENT로만 처리(엎드려 잠을 오프라인에서 재현 불가 — 실측 한계).
+# - 졸음(DROWSY): 정지·무활동 눈감김의 60s 윈도우 PERCLOS 누적(DrowsinessTracker).
 class NewConfig:
-    SAC_ACTIVE = 4.0        # 이 이상이면 눈 활발 → 졸음/수면 배제
-    NOD_MIN = 3             # 끄덕임 최소 횟수 (구 2 → 상향)
-    SLEEP_SEC = 6.0         # 연속 눈감김 최소 (구 3 → 상향)
-    HEAD_STILL_STD = 2.0    # 수면 인정용 머리 정지(rpitch std, deg)
+    HEAD_STILL_STD = 2.0    # 정지 게이트(rpitch std, deg) — Kotlin SLEEP_HEAD_STILL_STD
     SIGMA_DISTRACT = 0.25   # 시선 흩어짐
     SAC_DISTRACT = 2.0      # 딴짓성 saccade
-    EAR_OPEN_RATIO = 0.7    # 중앙값의 70% 이상이면 "또렷이 열림"
 
 
 def replay_new(recs, cfg=NewConfig):
-    nod = NodDetector()
-    nod.NOD_COUNT_THRESHOLD = 99  # is_nodding 사용 안 함, count로 직접 판단
-    ears = sorted(r["ear"] for r in recs if r["ear"] is not None)
-    med_ear = ears[len(ears) // 2] if ears else 0.0
     closed_thr = closed_threshold(recs)
-    open_thr = med_ear * cfg.EAR_OPEN_RATIO
+    drowsy = DrowsinessTracker()
 
-    eye_closed_start = 0
     pitch_hist = []  # (t, rpitch) 최근 2초
     out = []
     for r in recs:
-        st = "FOCUSED"  # 기본은 집중 쪽(너그럽게)
         if not r["face"]:
+            # 얼굴 미검출: 몸통 신호가 로그에 없어 엎드려 잠을 가릴 수 없음 → ABSENT만
             out.append("ABSENT")
-            eye_closed_start = 0
             continue
 
-        nod.update(r["t"], r["rpitch"])
         pitch_hist.append((r["t"], r["rpitch"]))
         pitch_hist = [(t, p) for t, p in pitch_hist if r["t"] - t <= 2000]
 
-        eyes_open = r["ear"] is not None and r["ear"] >= open_thr
-        eyes_active = r["saccade"] >= cfg.SAC_ACTIVE
         writing = r["wq"] > 0.5
+        closed = r["ear"] is not None and r["ear"] < closed_thr
 
-        # 눈 감김 지속 추적
-        if r["ear"] is not None and r["ear"] < closed_thr:
-            if eye_closed_start == 0:
-                eye_closed_start = r["t"]
-            closed_dur = r["t"] - eye_closed_start
-        else:
-            eye_closed_start = 0
-            closed_dur = 0
-
-        # 머리 정지도
+        # 머리 정지도(정지 게이트용)
         pitches = [p for _, p in pitch_hist]
         if len(pitches) >= 2:
             m = sum(pitches) / len(pitches)
             head_std = (sum((p - m) ** 2 for p in pitches) / len(pitches)) ** 0.5
         else:
             head_std = 99
+        still = head_std < cfg.HEAD_STILL_STD
 
-        # --- 부정 상태: 딴짓 > 졸음 > 수면 (수면/졸음 매우 보수적) ---
-        # 1) 수면: 복합조건 모두 충족 시에만
-        if (closed_dur >= cfg.SLEEP_SEC * 1000 and r["saccade"] < 1.0
-                and head_std < cfg.HEAD_STILL_STD and not writing):
-            st = "FALLING_ASLEEP"
-        # 2) 졸음: 끄덕임 충분 + 눈이 활발하지 않고 + 또렷이 열려있지 않고 + 무필기
-        elif (nod.count() >= cfg.NOD_MIN and not eyes_active
-              and not eyes_open and not writing):
-            st = "DROWSY"
-        # 3) 딴짓: 시선 흩어짐(우선순위 높임, 짧아도 잡음)
-        elif r["sigma"] >= cfg.SIGMA_DISTRACT and r["saccade"] >= cfg.SAC_DISTRACT and not writing:
+        # 기본 상태: 딴짓 우선, 아니면 필기/집중
+        if r["sigma"] >= cfg.SIGMA_DISTRACT and r["saccade"] >= cfg.SAC_DISTRACT and not writing:
             st = "DISTRACTED"
         else:
             st = "ACTIVE_NOTE_TAKING" if writing else "FOCUSED"
+
+        # 졸음 누적기(60s PERCLOS)는 매 프레임 갱신 → 발화 시 override (Kotlin과 동일)
+        if drowsy.update(r["t"], closed, still, writing):
+            st = "DROWSY"
 
         out.append(st)
     return out
@@ -358,7 +371,7 @@ def main():
         print(f"{sess:31s} | {old_logged_drfa:5d} ({pct(old_logged_drfa,n):>3}) | "
               f"{new_drfa:4d} ({pct(new_drfa,n):>3}) | {new_dist:4d} ({pct(new_dist,n):>3}) | {gt_str}")
 
-    print("\n[해석] OLD=로그 라벨, NEW=Phase1 보수화. GT위반=정답 구간에서 졸음/수면 오판 비율(0%가 목표).")
+    print("\n[해석] OLD=로그 라벨, NEW=재설계(Kotlin 동기화). GT위반=정답 구간에서 졸음/수면 오판 비율(0%가 목표).")
 
 
 if __name__ == "__main__":

@@ -34,35 +34,24 @@ class ConcentrationRulesTest {
         assertFalse(ConcentrationRules.isDrowsy(nodCount = 5, saccadeRate = 1f, earOpen = false, writingActivity = 1f))
     }
 
-    // ── 수면(FALLING_ASLEEP) ───────────────────────────────────────
-    private fun asleep(
-        closedMs: Long = 7000, saccade: Float = 0f, writing: Float = 0f,
-        headStd: Float = 1f, deepStudy: Boolean = false
-    ) = ConcentrationRules.isFallingAsleep(closedMs, saccade, writing, headStd, deepStudy)
-
-    @Test fun asleep_fires_only_when_all_composite_conditions_met() {
-        assertTrue(asleep())
+    // ── 수면: 엎드려 잠(얼굴 미검출) ───────────────────────────────
+    @Test fun face_down_asleep_when_face_long_gone_with_body() {
+        // 얼굴(눈) 10초+ 미검출 + 몸통 있음 + 무필기 = 엎드려 잠
+        assertTrue(ConcentrationRules.isFaceDownAsleep(faceMissingMs = 10_000, bodyDetected = true, isWriting = false))
     }
 
-    @Test fun asleep_suppressed_when_closed_too_short() {
-        assertFalse(asleep(closedMs = 3000)) // 구 3초 기준은 더 이상 수면 아님
+    @Test fun face_down_not_asleep_when_brief() {
+        assertFalse(ConcentrationRules.isFaceDownAsleep(faceMissingMs = 5_000, bodyDetected = true, isWriting = false))
     }
 
-    @Test fun asleep_suppressed_when_writing() {
-        assertFalse(asleep(writing = 1f))
+    @Test fun face_down_not_asleep_when_no_body() {
+        // 몸통 없음 = 자리 비움(부재)이지 수면 아님
+        assertFalse(ConcentrationRules.isFaceDownAsleep(faceMissingMs = 20_000, bodyDetected = false, isWriting = false))
     }
 
-    @Test fun asleep_suppressed_when_head_moving() {
-        assertFalse(asleep(headStd = 10f))
-    }
-
-    @Test fun asleep_suppressed_when_eyes_active() {
-        assertFalse(asleep(saccade = 5f))
-    }
-
-    @Test fun asleep_suppressed_when_deep_study_pose() {
-        // 고개 숙여 책상 응시(필기 자세) 중 EAR 하락은 수면으로 보지 않음
-        assertFalse(asleep(deepStudy = true))
+    @Test fun face_down_not_asleep_when_writing() {
+        // 필기 중 엎드려 얼굴 가림은 수면 아님
+        assertFalse(ConcentrationRules.isFaceDownAsleep(faceMissingMs = 20_000, bodyDetected = true, isWriting = true))
     }
 
     // ── 포즈 유효성 (항목 6) ───────────────────────────────────────

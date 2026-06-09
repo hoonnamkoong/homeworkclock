@@ -14,9 +14,18 @@ object ConcentrationRules {
     const val WRITING_MIN = 0.5f           // 필기 활동 인정 임계
 
     // 수면
-    const val SLEEP_MIN_MS = 6000L         // 연속 눈감김 최소 (구 3000 → 6000)
-    const val SLEEP_SACCADE_MAX = 1f       // 눈 거의 정지
-    const val SLEEP_HEAD_STILL_STD = 2f    // 머리 정지(yaw/pitch std, deg)
+    const val SLEEP_HEAD_STILL_STD = 2f    // 머리 정지(yaw/pitch std, deg) — DROWSY 정지 게이트
+    const val SLEEP_FACE_DOWN_MS = 10_000L // 얼굴(눈) 미검출이 이만큼 지속되면 엎드려 잠으로 판정
+
+    /**
+     * 수면(엎드려 잠): 얼굴 전면(눈)이 책상에 닿아 카메라에서 사라진 상태가 10초+ 지속 + 몸통 존재(자리 지킴).
+     * - 고개를 들어 눈이 보이면 얼굴이 검출돼 이 경로로 오지 않으므로 자동으로 "수면 아님".
+     * - 몸통도 없으면 자리 비움(ABSENT)이지 수면 아님.
+     * - 필기 중(손이 노트 위)이면 엎드려 가린 것일 뿐 수면 아님.
+     * EAR(눈 감김) 신호에 의존하지 않아 다운캐스트 EAR 단축 문제와 무관하게 견고하다.
+     */
+    fun isFaceDownAsleep(faceMissingMs: Long, bodyDetected: Boolean, isWriting: Boolean): Boolean =
+        faceMissingMs >= SLEEP_FACE_DOWN_MS && bodyDetected && !isWriting
 
     // 포즈 유효성 (항목 6: degenerate geometry로 인한 비정상 각도 거부)
     const val MAX_PLAUSIBLE_POSE = 90f     // |yaw|/|pitch|가 이를 넘으면 측정 신뢰 불가
@@ -137,20 +146,4 @@ object ConcentrationRules {
         !earOpen &&
         writingActivity < WRITING_MIN
 
-    /**
-     * 수면: 복합조건을 모두 만족할 때만. 장시간 눈감김 + 눈 거의 정지 + 무필기 +
-     * 머리 정지 + (고개 숙여 책상 보는 필기 자세가 아님). 하나라도 어긋나면 수면 아님.
-     */
-    fun isFallingAsleep(
-        closedDurationMs: Long,
-        saccadeRate: Float,
-        writingActivity: Float,
-        headStabilityStd: Float,
-        isDeepStudyPose: Boolean
-    ): Boolean =
-        closedDurationMs >= SLEEP_MIN_MS &&
-        saccadeRate < SLEEP_SACCADE_MAX &&
-        writingActivity < WRITING_MIN &&
-        headStabilityStd < SLEEP_HEAD_STILL_STD &&
-        !isDeepStudyPose
 }
