@@ -77,6 +77,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val focusBaseline = FocusBaseline()
     private val drowsinessTracker = DrowsinessTracker()
 
+    // --- yaw DISTRACTED 2초 지속 게이트 ---
+    private var yawOverThresholdStartMs = 0L
+
     data class GazeData(
         val timestamp: Long,
         val leftIris: PointF,
@@ -258,6 +261,15 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         val pitchDevUp = if (focusBaseline.isReady) relativePitch - focusBaseline.pitch else 0f
         val yawDevAbs = if (focusBaseline.isReady) abs(relativeYaw - focusBaseline.yaw) else 0f
 
+        // yaw DISTRACTED 2초 지속 게이트: 순간 피크가 아닌 지속 이탈만 딴짓으로 판정
+        val rawYawDistracted = ConcentrationRules.isYawDistracted(yawDevAbs) && !isYawChangeSudden
+        if (rawYawDistracted) {
+            if (yawOverThresholdStartMs == 0L) yawOverThresholdStartMs = now
+        } else {
+            yawOverThresholdStartMs = 0L
+        }
+        val yawSustainedDistracted = rawYawDistracted && (now - yawOverThresholdStartMs >= YAW_SUSTAIN_MS)
+
         var state = determineState(
             saccadeRate = saccadeRate,
             sigma = normalizedSigma,
@@ -265,12 +277,11 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             pitch = relativePitch,
             writingActivity = writingActivity,
             isPitchChangeSudden = isPitchChangeSudden,
-            isYawChangeSudden = isYawChangeSudden,
             nodCount = nodDetector.count(),
             earOpen = ear >= ConcentrationRules.EAR_OPEN,
             isTalking = isTalking,
             pitchDevUp = pitchDevUp,
-            yawDevAbs = yawDevAbs
+            yawDistracted = yawSustainedDistracted
         )
 
         // === 졸음/수면: 옛날 즉시-nod 방식을 "긴 윈도우 누적 + 정지 게이트"로 교체 ===
@@ -346,12 +357,11 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         pitch: Float,
         writingActivity: Float,
         isPitchChangeSudden: Boolean = false,
-        isYawChangeSudden: Boolean = false,
         nodCount: Int = 0,
         earOpen: Boolean = false,
         isTalking: Boolean = false,
         pitchDevUp: Float = 0f,
-        yawDevAbs: Float = 0f
+        yawDistracted: Boolean = false
     ): String {
         // 졸음 판정은 여기(매 프레임 즉시)에서 제거하고 analyze()의 긴 윈도우 누적(DrowsinessTracker)으로
         // 이관했다. 끄덕임 단독 판정이 독서 중 고개 까딱임을 졸음으로 오판하던 문제를 해소.
@@ -381,7 +391,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 순간 글랜스(목 스트레칭 등)는 축별 sudden 필터로 제외 — pitch는 pitch-sudden, yaw는 yaw-sudden.
         // (한 축의 순간 움직임이 다른 축의 지속 이탈을 가리지 않도록 분리)
         val pitchDistracted = ConcentrationRules.isPitchDistracted(pitchDevUp) && !isPitchChangeSudden
-        val yawDistracted = ConcentrationRules.isYawDistracted(yawDevAbs) && !isYawChangeSudden
+        // yawDistracted는 파라미터로 받음 (2초 지속 게이트 포함)
         if (pitchDistracted || yawDistracted) {
             return "DISTRACTED"
         }
@@ -565,6 +575,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         mouthActivityDetector.reset()
         focusBaseline.reset()
         drowsinessTracker.reset()
+        yawOverThresholdStartMs = 0L
         blinkTimestamps.clear()
         eyeClosedStartTime = 0L
         wasEyeOpen = true
@@ -1103,6 +1114,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
         // 깜빡임 감지 게이트
         private const val BLINK_SUPPRESS_PITCH = -20f  // 이 이하(깊은 숙임)에서는 EAR 신뢰 불가
+
+        // yaw DISTRACTED 2초 지속 게이트
+        private const val YAW_SUSTAIN_MS = 2000L  // yaw 초과가 이 이상 연속될 때만 DISTRACTED 발화
 
         // 상황별 기여도 가중치 상수
         private const val WEIGHT_DEEP_POSE = 0.4f           // 숙임 시 머리 안정도 비중 (40%)
