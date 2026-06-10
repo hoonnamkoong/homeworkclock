@@ -331,7 +331,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             relYaw = relativeYaw,
             relPitch = relativePitch,
             writingQuality = writingQuality,
-            blinkRate = blinkRate
+            blinkRate = blinkRate,
+            writingActivity = writingActivity
         )
 
         return GazeResult(
@@ -811,13 +812,15 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         relYaw: Float,
         relPitch: Float,
         writingQuality: Float,
-        blinkRate: Float
+        blinkRate: Float,
+        writingActivity: Float = 0f
     ): Float {
         // 시선 안정도: 흔들림(sigma)이 작을수록 높음
         val stability = 1f - (sigma / sigmaDistracted).coerceIn(0f, 1f)
         // 자세 정렬: yaw 좌우 이탈 + pitch 위로 이탈만 패널티. 앞으로 숙임(음수)은 집중 독서 자세이므로 제외.
-        val poseDev = ((abs(relYaw) / YAW_DISTRACTED_THRESHOLD) +
-                       (relPitch.coerceAtLeast(0f) / PITCH_LOOKING_PHONE_THRESHOLD)) / 2f
+        val yawPenalty = if (writingActivity >= ConcentrationRules.WRITING_MIN) 0f
+                         else abs(relYaw) / YAW_DISTRACTED_THRESHOLD
+        val poseDev = (yawPenalty + relPitch.coerceAtLeast(0f) / PITCH_LOOKING_PHONE_THRESHOLD) / 2f
         val pose = 1f - poseDev.coerceIn(0f, 1f)
         // saccade: 독서 수준(~2/s 이하)은 정상, 과도하면 감점
         val saccade = if (saccadeRate <= 2f) 1f else (1f - (saccadeRate - 2f) / 3f).coerceIn(0f, 1f)
