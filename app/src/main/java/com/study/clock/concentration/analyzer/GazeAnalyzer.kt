@@ -805,7 +805,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // saccade: 독서 수준(~2/s 이하)은 정상, 과도하면 감점
         val saccade = if (saccadeRate <= 2f) 1f else (1f - (saccadeRate - 2f) / 3f).coerceIn(0f, 1f)
         // 깜빡임: 분당 20회 이하 정상, 초과 시 피로로 간주해 감점
-        val blink = if (blinkRate <= 20f) 1f else (1f - (blinkRate - 20f) / 30f).coerceIn(0.2f, 1f)
+        val cappedBlinkRate = blinkRate.coerceAtMost(40f)
+        val blink = if (cappedBlinkRate <= 20f) 1f else (1f - (cappedBlinkRate - 20f) / 30f).coerceIn(0.2f, 1f)
         val writing = writingQuality.coerceIn(0f, 1f)
 
         return (stability * 0.35f + pose * 0.30f + saccade * 0.10f +
