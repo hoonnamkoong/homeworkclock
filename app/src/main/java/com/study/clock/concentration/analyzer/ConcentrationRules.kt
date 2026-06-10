@@ -49,24 +49,25 @@ object ConcentrationRules {
     fun isPenOnNotebook(handCentroidY: Float): Boolean = handCentroidY >= NOTEBOOK_ROI_Y
 
     // 얼굴 미감지 처리 (항목 7)
-    const val ABSENT_THRESHOLD_FRAMES = 3  // 비필기 시 이 연속 미감지부터 부재 판정
+    const val ABSENT_THRESHOLD_FRAMES = 10  // 비필기 시 이 연속 미감지부터 부재 판정 (~2.3s)
 
     /**
-     * 얼굴 미감지 시 상태 결정: "HOLD"(직전 상태 유지) | "ABSENT" | "OUT_OF_FRAME".
-     * - 손이 노트 위(필기 중)면 얼굴이 오래 가려져도 사용자는 present → HOLD. (필기 자세로 엎드려
-     *   얼굴이 팔/각도에 가리는 경우를 부재로 오판하지 않음)
+     * 얼굴 미감지 시 상태 결정: "HOLD"(직전 상태 유지) | "OUT_OF_FRAME".
+     * - 손이 노트 위(필기 중)면 얼굴이 오래 가려져도 present → HOLD.
      * - 비필기 + 짧은 드롭(<임계)도 HOLD(카메라 프레임 드롭 보호).
-     * - 비필기 + 지속 미감지: 몸통 있으면 OUT_OF_FRAME, 없으면(검은 화면) ABSENT.
+     * - 비필기 + 지속 미감지: bodyDetected 여부와 무관하게 OUT_OF_FRAME.
+     *   독서 자세로 앞으로 숙이면 얼굴+상체 모두 안 잡혀 bodyDetected=false가 되는데,
+     *   이를 ABSENT(0점)로 처리하면 오판임. ABSENT는 이 경로에서 반환하지 않음.
      */
     fun faceAbsentState(missedFrames: Int, isWriting: Boolean, bodyDetected: Boolean): String {
         if (isWriting) return "HOLD"
         if (missedFrames < ABSENT_THRESHOLD_FRAMES) return "HOLD"
-        return if (bodyDetected) "OUT_OF_FRAME" else "ABSENT"
+        return "OUT_OF_FRAME"
     }
 
     // 딴짓: 집중 baseline 대비 시선 이탈 (항목 10). 오프라인 하니스로 검증(집중98%/딴짓94%).
     const val DISTRACT_PITCH_UP = 19f   // baseline보다 시선이 위로 이만큼(°) 뜨면 딴짓(폰/TV/위 응시)
-    const val DISTRACT_YAW_DEV = 23f    // baseline 대비 좌우로 이만큼(°) 돌면 딴짓(옆/뒤 돌아봄)
+    const val DISTRACT_YAW_DEV = 28f    // baseline 대비 좌우로 이만큼(°) 돌면 딴짓(옆/뒤 돌아봄)
 
     /**
      * 집중 자세(baseline) 대비 시선이 위로 크게 떴는지(폰/TV/위 응시).

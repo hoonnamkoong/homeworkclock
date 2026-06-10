@@ -179,4 +179,14 @@ class ConcentrationRulesTest {
     @Test fun auto_calib_not_ready_when_not_writing() {
         assertFalse(ConcentrationRules.isAutoCalibrationReady(isAligned = true, isWriting = false))
     }
+
+    // ── yaw 임계값 28° 변경 (Task 1) ────────────────────────────────
+    @Test fun yaw_at_25_is_not_distracted_with_new_threshold() {
+        // 23° 구 임계에서는 DISTRACTED였으나 28° 신 임계에서는 집중으로 봐야 함
+        assertFalse(ConcentrationRules.isYawDistracted(yawDevAbs = 25f))
+    }
+
+    @Test fun yaw_at_30_is_still_distracted() {
+        assertTrue(ConcentrationRules.isYawDistracted(yawDevAbs = 30f))
+    }
 }
