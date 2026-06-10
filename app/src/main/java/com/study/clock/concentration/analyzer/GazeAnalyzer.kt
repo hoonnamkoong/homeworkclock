@@ -42,6 +42,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private var blinkCount = 0
     private var lastBlinkTimestamp = 0L
     private val blinkTimestamps = mutableListOf<Long>()  // 깜빡임 비율(분당) 계산용 60초 윈도우
+    private var wasEyeOpen = true
 
     // --- Dynamic Baseline ---
     private var isCalibrating = true
@@ -148,13 +149,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         earHistory.add(EarSample(now, ear, isClosed))
         earHistory.removeAll { now - it.timestamp > earWindowMs }
 
-        // 깜빡임 감지 (EAR이 임계값 아래로 떨어졌다 올라올 때)
-        if (isClosed && (now - lastBlinkTimestamp > 200)) {
-            blinkCount++
-            lastBlinkTimestamp = now
-            blinkTimestamps.add(now)
-        }
         // 깜빡임 비율 계산용 60초 윈도우 유지 (size == 분당 깜빡임 횟수)
+        // (깜빡임 감지 로직은 Head Pose 계산 후로 이동, pitch 필요)
         blinkTimestamps.removeAll { now - it > earWindowMs }
 
         // 일시적인 깜빡임 감지용 감김 시작 시간 측정
@@ -177,6 +173,18 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 캘리브레이션/히스토리/끄덕임 오염 전에 차단하고 직전 유효 상태 유지(deviceMoving과 동일).
         if (!ConcentrationRules.isValidHeadPose(yaw, pitch)) {
             return GazeResult(state = lastValidGazeState, saccadeRate = 0f, deviation = 0f, ear = ear, yaw = 0f, pitch = 0f)
+        }
+
+        // === 깜빡임 감지 (pitch 기반 게이트 적용) ===
+        // EAR이 closed→open→closed 사이클을 완성할 때만 카운트 (wasEyeOpen 플래그)
+        // pitch < -20°(깊은 숙임)이면 EAR 신뢰 불가 → 깜빡임 감지 차단
+        val headBowed = pitch < BLINK_SUPPRESS_PITCH
+        if (!isClosed) wasEyeOpen = true
+        if (isClosed && wasEyeOpen && !headBowed && (now - lastBlinkTimestamp > 200)) {
+            blinkCount++
+            lastBlinkTimestamp = now
+            blinkTimestamps.add(now)
+            wasEyeOpen = false
         }
 
         // === [모듈 2] 탈출 트리거 작동 여부 확인 및 버퍼 갱신 ===
@@ -559,6 +567,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         drowsinessTracker.reset()
         blinkTimestamps.clear()
         eyeClosedStartTime = 0L
+        wasEyeOpen = true
         lastValidGazeState = "FOCUSED"
     }
 
@@ -789,9 +798,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     ): Float {
         // 시선 안정도: 흔들림(sigma)이 작을수록 높음
         val stability = 1f - (sigma / sigmaDistracted).coerceIn(0f, 1f)
-        // 자세 정렬: yaw/pitch가 baseline(0)에 가까울수록 높음
+        // 자세 정렬: yaw 좌우 이탈 + pitch 위로 이탈만 패널티. 앞으로 숙임(음수)은 집중 독서 자세이므로 제외.
         val poseDev = ((abs(relYaw) / YAW_DISTRACTED_THRESHOLD) +
-                       (abs(relPitch) / PITCH_LOOKING_PHONE_THRESHOLD)) / 2f
+                       (relPitch.coerceAtLeast(0f) / PITCH_LOOKING_PHONE_THRESHOLD)) / 2f
         val pose = 1f - poseDev.coerceIn(0f, 1f)
         // saccade: 독서 수준(~2/s 이하)은 정상, 과도하면 감점
         val saccade = if (saccadeRate <= 2f) 1f else (1f - (saccadeRate - 2f) / 3f).coerceIn(0f, 1f)
@@ -1090,6 +1099,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // Head Pose 임계값 (역발상 로직 적용)
         private const val YAW_DISTRACTED_THRESHOLD = 15f    // 좌우 15도
         private const val PITCH_LOOKING_PHONE_THRESHOLD = 20f  // 고개를 크게 들어 위(폰/딴 곳)를 볼 때만 페널티 (음수=책상 응시=공부)
+
+        // 깜빡임 감지 게이트
+        private const val BLINK_SUPPRESS_PITCH = -20f  // 이 이하(깊은 숙임)에서는 EAR 신뢰 불가
 
         // 상황별 기여도 가중치 상수
         private const val WEIGHT_DEEP_POSE = 0.4f           // 숙임 시 머리 안정도 비중 (40%)
