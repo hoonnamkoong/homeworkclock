@@ -76,6 +76,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val mouthActivityDetector = MouthActivityDetector()
     private val focusBaseline = FocusBaseline()
     private val drowsinessTracker = DrowsinessTracker()
+    private val lightDrowsinessTracker = LightDrowsinessTracker()
 
     // --- yaw DISTRACTED 2초 지속 게이트 ---
     private var yawOverThresholdStartMs = 0L
@@ -304,6 +305,10 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 수면(엎드려 잠)은 얼굴이 보이는 이 경로가 아니라 얼굴 미검출 경로(GracePeriodBuffer)에서 판정.
         if (drowsinessTracker.update(now, isClosed, stillEnough, awakeSignal)) {
             state = "DROWSY"               // 졸음: 정지·무활동에서 60s 윈도우 PERCLOS 누적
+        }
+
+        if (lightDrowsinessTracker.update(now, saccadeRate, mar, stillEnough, awakeSignal)) {
+            state = "DROWSY"
         }
 
         // 항목 10: 필기(확실한 집중) 프레임의 자세만 baseline에 반영 → 딴짓에 절대 안 끌려감.
@@ -575,6 +580,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         mouthActivityDetector.reset()
         focusBaseline.reset()
         drowsinessTracker.reset()
+        lightDrowsinessTracker.reset()
         yawOverThresholdStartMs = 0L
         blinkTimestamps.clear()
         eyeClosedStartTime = 0L
@@ -1093,6 +1099,48 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             private const val MIN_GATED = 150         // 정지·무활동 표본 최소(약 10초@15fps)
             private const val ENTER_PERCLOS = 0.8f    // 진입: 정지·무활동 시간의 80%가 눈감김
             private const val EXIT_PERCLOS = 0.3f     // 해제: 30% 이하로 떨어지면
+        }
+    }
+
+    /**
+     * 모듈 11: 끄덕임 없는 초기 졸음 감지기.
+     * 눈이 완전히 감기지 않고 고개도 끄덕이지 않는 "의식 이탈형 졸음"을 잡는다.
+     * saccade 소멸(≈0) + MAR 상승(입이 벌어짐) 두 조건이 동시에 90초 연속 지속될 때만 DROWSY 발화.
+     * 매우 보수적: 입 벌리고 어려운 내용 집중 독서와 구별하기 위해 임계를 높게 잡았으며,
+     * 졸음 데이터가 충분히 모이면 임계 재조정 예정.
+     */
+    private class LightDrowsinessTracker {
+        private var bothActiveStartMs = 0L
+        private var drowsy = false
+
+        fun update(now: Long, saccadeRate: Float, mar: Float,
+                   stillEnough: Boolean, active: Boolean): Boolean {
+            val bothConditions = saccadeRate < LOW_SACCADE_THRESHOLD &&
+                                 mar > HIGH_MAR_THRESHOLD &&
+                                 stillEnough && !active
+
+            if (bothConditions) {
+                if (bothActiveStartMs == 0L) bothActiveStartMs = now
+            } else {
+                bothActiveStartMs = 0L
+            }
+
+            drowsy = when {
+                active -> false
+                !drowsy && bothActiveStartMs > 0L &&
+                    (now - bothActiveStartMs >= BOTH_SUSTAIN_MS) -> true
+                drowsy && (active || saccadeRate > LOW_SACCADE_THRESHOLD * 2) -> false
+                else -> drowsy
+            }
+            return drowsy
+        }
+
+        fun reset() { bothActiveStartMs = 0L; drowsy = false }
+
+        companion object {
+            const val LOW_SACCADE_THRESHOLD = 0.005f   // 실측 졸음 0.009보다 엄격
+            const val HIGH_MAR_THRESHOLD = 0.20f        // 집중 0.065 / 졸음 0.241 사이
+            const val BOTH_SUSTAIN_MS = 90_000L         // 두 조건 동시 90초 연속
         }
     }
 
