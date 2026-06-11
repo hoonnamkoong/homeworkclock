@@ -49,7 +49,7 @@ object ConcentrationRules {
     fun isPenOnNotebook(handCentroidY: Float): Boolean = handCentroidY >= NOTEBOOK_ROI_Y
 
     // 얼굴 미감지 처리 (항목 7)
-    const val ABSENT_THRESHOLD_FRAMES = 3  // 비필기 시 이 연속 미감지부터 부재 판정 (~2.3s)
+    const val ABSENT_THRESHOLD_FRAMES = 8  // 비필기 시 이 연속 미감지부터 부재 판정 (~0.5s)
 
     /**
      * 얼굴 미감지 시 상태 결정: "HOLD"(직전 상태 유지) | "OUT_OF_FRAME" | "ABSENT".
