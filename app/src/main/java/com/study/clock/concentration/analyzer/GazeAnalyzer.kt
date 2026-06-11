@@ -78,6 +78,10 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     private val drowsinessTracker = DrowsinessTracker()
     private val lightDrowsinessTracker = LightDrowsinessTracker()
 
+    // --- 얼굴 재획득 유예 게이트 ---
+    private var consecutiveAbsentFrames = 0
+    private var reacquisitionGraceRemaining = 0
+
     // --- yaw DISTRACTED 2초 지속 게이트 ---
     private var yawOverThresholdStartMs = 0L
 
@@ -114,10 +118,20 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
         // === [모듈 1] 얼굴 미감지 시 스마트 프레임 유예 버퍼 처리 ===
         if (result == null || result.faceLandmarks().isEmpty()) {
+            consecutiveAbsentFrames++
+            reacquisitionGraceRemaining = 0
             // 몸통이 감지되면 자리에는 있으나 얼굴이 프레임을 벗어난 것(자세 이탈) → OUT_OF_FRAME,
             // 몸통도 없으면 부재 → ABSENT
             return gracePeriodBuffer.handleFaceAbsent(now, bodyDetected, writingActivity)
         }
+
+        // 얼굴 재획득 유예: 3프레임+ 부재 후 재검출 시 ~500ms 동안 pitch/yaw 판단 억제
+        if (consecutiveAbsentFrames >= 3) {
+            reacquisitionGraceRemaining = REACQUISITION_GRACE_FRAMES
+        }
+        consecutiveAbsentFrames = 0
+        if (reacquisitionGraceRemaining > 0) reacquisitionGraceRemaining--
+        val inReacquisitionGrace = reacquisitionGraceRemaining > 0
 
         val landmarks = result.faceLandmarks()[0]
         if (landmarks.size < 478) {
@@ -271,6 +285,10 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         }
         val yawSustainedDistracted = rawYawDistracted && (now - yawOverThresholdStartMs >= YAW_SUSTAIN_MS)
 
+        // 재획득 유예 중이면 pitch/yaw 기반 DISTRACTED 입력을 0/false로 오버라이드
+        val effectivePitchDevUp = if (inReacquisitionGrace) 0f else pitchDevUp
+        val effectiveYawDistracted = if (inReacquisitionGrace) false else yawSustainedDistracted
+
         var state = determineState(
             saccadeRate = saccadeRate,
             sigma = normalizedSigma,
@@ -281,8 +299,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             nodCount = nodDetector.count(),
             earOpen = ear >= ConcentrationRules.EAR_OPEN,
             isTalking = isTalking,
-            pitchDevUp = pitchDevUp,
-            yawDistracted = yawSustainedDistracted
+            pitchDevUp = effectivePitchDevUp,
+            yawDistracted = effectiveYawDistracted
         )
 
         // === 졸음/수면: 옛날 즉시-nod 방식을 "긴 윈도우 누적 + 정지 게이트"로 교체 ===
@@ -583,6 +601,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         drowsinessTracker.reset()
         lightDrowsinessTracker.reset()
         yawOverThresholdStartMs = 0L
+        consecutiveAbsentFrames = 0
+        reacquisitionGraceRemaining = 0
         blinkTimestamps.clear()
         eyeClosedStartTime = 0L
         wasEyeOpen = true
@@ -1168,6 +1188,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
 
         // yaw DISTRACTED 2초 지속 게이트
         private const val YAW_SUSTAIN_MS = 2000L  // yaw 초과가 이 이상 연속될 때만 DISTRACTED 발화
+
+        // 얼굴 재획득 직후 pitch/yaw 측정 불안정 구간 (~500ms @15fps)
+        private const val REACQUISITION_GRACE_FRAMES = 8
 
         // 상황별 기여도 가중치 상수
         private const val WEIGHT_DEEP_POSE = 0.4f           // 숙임 시 머리 안정도 비중 (40%)
