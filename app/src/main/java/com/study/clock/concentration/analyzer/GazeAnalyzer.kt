@@ -288,6 +288,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
         // 재획득 유예 중이면 pitch/yaw 기반 DISTRACTED 입력을 0/false로 오버라이드
         val effectivePitchDevUp = if (inReacquisitionGrace) 0f else pitchDevUp
         val effectiveYawDistracted = if (inReacquisitionGrace) false else yawSustainedDistracted
+        if (inReacquisitionGrace) yawOverThresholdStartMs = 0L  // grace 중 타이머 누적 방지 → grace 종료 직후 즉시 발화 차단
 
         var state = determineState(
             saccadeRate = saccadeRate,
@@ -369,7 +370,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             handCentroidY = handCentroid?.y ?: -1f,
             baselinePitch = focusBaseline.pitch,
             baselineYaw = focusBaseline.yaw,
-            pitchDevUp = pitchDevUp,
+            pitchDevUp = pitchDevUp,  // raw 값 유지 — 로그/UI 표시 전용. 임계 비교는 effectivePitchDevUp 사용
             yawDevAbs = yawDevAbs
         )
     }
