@@ -86,12 +86,12 @@ class ConcentrationRulesTest {
     }
 
     @Test fun absent_fires_when_no_face_no_hand_no_body() {
-        // 검은 화면(손·몸통 없음) 지속 → 부재
-        assertEquals("ABSENT", ConcentrationRules.faceAbsentState(missedFrames = 5, isWriting = false, bodyDetected = false))
+        // 검은 화면(손·몸통 없음) 지속 → 부재 (ABSENT_THRESHOLD_FRAMES=8 이상)
+        assertEquals("ABSENT", ConcentrationRules.faceAbsentState(missedFrames = 9, isWriting = false, bodyDetected = false))
     }
 
     @Test fun out_of_frame_when_body_present_but_face_gone() {
-        assertEquals("OUT_OF_FRAME", ConcentrationRules.faceAbsentState(missedFrames = 5, isWriting = false, bodyDetected = true))
+        assertEquals("OUT_OF_FRAME", ConcentrationRules.faceAbsentState(missedFrames = 9, isWriting = false, bodyDetected = true))
     }
 
     // ── 시선 이탈 딴짓 (항목 10, 축별) ────────────────────────────
