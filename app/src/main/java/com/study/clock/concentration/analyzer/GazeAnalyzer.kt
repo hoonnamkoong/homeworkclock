@@ -130,8 +130,8 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             reacquisitionGraceRemaining = REACQUISITION_GRACE_FRAMES
         }
         consecutiveAbsentFrames = 0
-        if (reacquisitionGraceRemaining > 0) reacquisitionGraceRemaining--
         val inReacquisitionGrace = reacquisitionGraceRemaining > 0
+        if (reacquisitionGraceRemaining > 0) reacquisitionGraceRemaining--
 
         val landmarks = result.faceLandmarks()[0]
         if (landmarks.size < 478) {
