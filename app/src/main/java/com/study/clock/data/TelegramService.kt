@@ -96,18 +96,51 @@ class TelegramService(private val scriptUrl: String) {
     }
 
     /**
+     * GAS 응답 본문을 ApiResponse로 파싱하고 단계별 진단 로그를 남깁니다.
+     * 배포본이 예외를 던지면 GAS가 JSON 대신 HTML 오류 페이지를 반환하므로 이를 구분해 기록합니다.
+     */
+    private fun parseAndLog(tag: String, body: String?): ApiResponse {
+        if (body == null) {
+            TelegramLogger.log("[$tag] ❌ 서버 응답 본문 없음")
+            return ApiResponse(false, "empty_body")
+        }
+        val trimmed = body.trim()
+        if (!trimmed.startsWith("{")) {
+            // HTML 태그를 걷어내고 GAS 예외 메시지만 추출
+            val text = trimmed.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+            TelegramLogger.log("[$tag] ❌ JSON 아닌 응답(GAS 스크립트 예외 — 배포 버전 확인 필요): ${text.take(200)}")
+            return ApiResponse(false, "gas_exception")
+        }
+        return try {
+            val json = JSONObject(trimmed)
+            val result = ApiResponse(json.optBoolean("success"), if (json.has("error")) json.getString("error") else null)
+            if (result.success) {
+                TelegramLogger.log("[$tag] ✅ 전송 성공")
+            } else {
+                TelegramLogger.log("[$tag] ❌ 서버가 실패 응답: ${result.error}")
+            }
+            result
+        } catch (e: Exception) {
+            TelegramLogger.log("[$tag] ❌ 응답 파싱 실패: ${trimmed.take(120)}")
+            ApiResponse(false, "parse_error")
+        }
+    }
+
+    /**
      * 특정 대상에게 메시지를 전송합니다.
      */
     suspend fun sendMessageToTarget(studentId: String, chatId: String, message: String): ApiResponse = withContext(Dispatchers.IO) {
         try {
             val response = api.sendMessageToTarget(url = scriptUrl, studentId = studentId, chatId = chatId, message = message)
             if (response.isSuccessful) {
-                val body = response.body() ?: return@withContext ApiResponse(false, "empty_body")
-                val json = JSONObject(body)
-                ApiResponse(json.optBoolean("success"), if (json.has("error")) json.getString("error") else null)
-            } else ApiResponse(false, "http_error_${response.code()}")
+                parseAndLog("메시지→$chatId", response.body())
+            } else {
+                TelegramLogger.log("[메시지→$chatId] ❌ HTTP ${response.code()}")
+                ApiResponse(false, "http_error_${response.code()}")
+            }
         } catch (e: Exception) {
             e.printStackTrace()
+            TelegramLogger.log("[메시지→$chatId] ❌ 네트워크 예외: ${e.message}")
             ApiResponse(false, "network_error")
         }
     }
@@ -126,12 +159,14 @@ class TelegramService(private val scriptUrl: String) {
                 totalMinutes = totalMinutes.toString()
             )
             if (response.isSuccessful) {
-                val body = response.body() ?: return@withContext ApiResponse(false, "empty_body")
-                val json = JSONObject(body)
-                ApiResponse(json.optBoolean("success"), if (json.has("error")) json.getString("error") else null)
-            } else ApiResponse(false, "http_error_${response.code()}")
+                parseAndLog("리포트→$chatId", response.body())
+            } else {
+                TelegramLogger.log("[리포트→$chatId] ❌ HTTP ${response.code()}")
+                ApiResponse(false, "http_error_${response.code()}")
+            }
         } catch (e: Exception) {
             e.printStackTrace()
+            TelegramLogger.log("[리포트→$chatId] ❌ 네트워크 예외: ${e.message}")
             ApiResponse(false, "network_error")
         }
     }
@@ -154,17 +189,15 @@ class TelegramService(private val scriptUrl: String) {
             val response = api.sendPhotoToTarget(url = scriptUrl, body = body)
             android.util.Log.d("TelegramService", "sendPhoto HTTP ${response.code()}: isSuccessful=${response.isSuccessful}")
             if (response.isSuccessful) {
-                val resBody = response.body()
-                android.util.Log.d("TelegramService", "sendPhoto body: $resBody")
-                if (resBody == null) return@withContext ApiResponse(false, "empty_body")
-                val resJson = org.json.JSONObject(resBody)
-                ApiResponse(resJson.optBoolean("success"), resJson.optString("error").ifEmpty { null })
+                parseAndLog("차트→$chatId", response.body())
             } else {
                 android.util.Log.e("TelegramService", "sendPhoto 실패: HTTP ${response.code()}, body=${response.errorBody()?.string()}")
+                TelegramLogger.log("[차트→$chatId] ❌ HTTP ${response.code()}")
                 ApiResponse(false, "http_error_${response.code()}")
             }
         } catch (e: Exception) {
             android.util.Log.e("TelegramService", "sendPhoto 예외", e)
+            TelegramLogger.log("[차트→$chatId] ❌ 네트워크 예외: ${e.message}")
             ApiResponse(false, "network_error")
         }
     }

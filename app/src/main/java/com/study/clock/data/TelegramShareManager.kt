@@ -35,12 +35,23 @@ class TelegramShareManager(
     private var pairingJob: Job? = null
 
     init {
-        // 저장된 pairingCode가 있으면 앱 재시작 시 자동으로 폴링 재개 (버그 1 수정)
+        TelegramLogger.init(repository.context)
         coroutineScope.launch {
+            // 저장된 pairingCode가 있으면 앱 재시작 시 자동으로 폴링 재개
             val code = repository.pairingCode.first()
             if (code.isNotEmpty()) {
                 pairingStatus.value = PairingState.PENDING
                 startPairingPolling()
+            }
+            // 마이그레이션: parentChatId는 있지만 connectionsConfig에 없으면 자동 추가
+            val chatId = repository.parentChatId.first()
+            if (chatId.isNotEmpty()) {
+                val configs = repository.connectionsConfig.first()
+                if (configs.none { it.chatId == chatId }) {
+                    repository.saveConnectionConfig(
+                        ConnectionConfig(chatId = chatId, name = "부모님", timerEnabled = true, focusEnabled = true, isBlocked = false)
+                    )
+                }
             }
         }
     }
@@ -137,8 +148,9 @@ class TelegramShareManager(
                 studentId.value
             }
             val service = TelegramService(url)
-            // 폴링 시작 시점의 연결 목록 스냅샷 (새 연결 감지용)
-            val initialChatIds = connectionsConfig.value.map { it.chatId }.toSet()
+            // 폴링 시작 시점의 서버 연결 목록 스냅샷 (새 연결 감지용)
+            // 로컬 config가 아닌 서버 기준으로 비교해야 fresh install 시 오래된 연결을 오탐하지 않음
+            val initialChatIds = service.getConnections(sId).toSet()
 
             for (i in 0 until 60) { // 5분간 (5초 x 60회)
                 // 방법 1: checkPairing API로 확인
@@ -187,12 +199,21 @@ class TelegramShareManager(
 
     fun sendTimerMessage(message: String) {
         coroutineScope.launch(Dispatchers.IO) {
+            TelegramLogger.log("[타이머] 발송 시작: \"$message\"")
             val service = getTelegramService()
-            if (service == null) return@launch
+            if (service == null) {
+                TelegramLogger.log("[타이머] ❌ 중단: 스크립트 URL이 비어 있음")
+                return@launch
+            }
             val name = myName.value
             val finalMessage = if (name.isNotEmpty()) "${name}님이 $message" else message
 
-            connectionsConfig.value.forEach { config ->
+            val configs = connectionsConfig.value
+            if (configs.isEmpty()) {
+                TelegramLogger.log("[타이머] ❌ 중단: 연결된 대상 없음 (로컬 설정 0개)")
+                return@launch
+            }
+            configs.forEach { config ->
                 if (!config.isBlocked && config.timerEnabled) {
                     try {
                         val response = service.sendMessageToTarget(studentId.value, config.chatId, finalMessage)
@@ -200,6 +221,9 @@ class TelegramShareManager(
                             saveConnectionConfig(config.copy(isBlocked = true))
                         }
                     } catch (e: Exception) { e.printStackTrace() }
+                } else {
+                    val reason = if (config.isBlocked) "차단 상태(isBlocked)" else "타이머 공유 꺼짐"
+                    TelegramLogger.log("[타이머] 건너뜀(${config.name}/${config.chatId}): $reason")
                 }
             }
         }
@@ -256,7 +280,12 @@ class TelegramShareManager(
         chartData: List<Int>
     ) {
         coroutineScope.launch(Dispatchers.IO) {
-            val service = getTelegramService() ?: return@launch
+            TelegramLogger.log("[완료리포트] 발송 시작: $subject")
+            val service = getTelegramService()
+            if (service == null) {
+                TelegramLogger.log("[완료리포트] ❌ 중단: 스크립트 URL이 비어 있음")
+                return@launch
+            }
 
             val actualMin = actualSeconds / 60
             val absentMin = absentSeconds / 60
@@ -277,11 +306,20 @@ class TelegramShareManager(
                 )
             } catch (e: Exception) {
                 android.util.Log.e("TelegramShare", "차트 렌더링 실패", e)
+                TelegramLogger.log("[완료리포트] ⚠️ 차트 렌더링 실패 — 텍스트로 폴백: ${e.message}")
                 null
             }
 
-            connectionsConfig.value.forEach { config ->
-                if (config.isBlocked) return@forEach
+            val configs = connectionsConfig.value
+            if (configs.isEmpty()) {
+                TelegramLogger.log("[완료리포트] ❌ 중단: 연결된 대상 없음 (로컬 설정 0개)")
+                return@launch
+            }
+            configs.forEach { config ->
+                if (config.isBlocked) {
+                    TelegramLogger.log("[완료리포트] 건너뜀(${config.name}/${config.chatId}): 차단 상태(isBlocked)")
+                    return@forEach
+                }
                 try {
                     if (jpegBytes != null && config.focusEnabled) {
                         // 차트 이미지 + 캡션으로 한 번에 전송
@@ -294,20 +332,23 @@ class TelegramShareManager(
                             }
                             // 사진 전송 실패 시 텍스트로 폴백 (timerEnabled인 경우)
                             if (config.timerEnabled) {
-                                val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n💤 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
+                                val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n🚶 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
                                 service.sendMessageToTarget(studentId.value, config.chatId, reportText)
                             }
                         }
                     } else if (config.timerEnabled) {
                         // focusEnabled 꺼져 있거나 렌더 실패 시 텍스트만 전송
-                        val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n💤 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
+                        val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n🚶 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
                         val resp = service.sendMessageToTarget(studentId.value, config.chatId, reportText)
                         if (!resp.success && resp.error == "blocked_by_user") {
                             saveConnectionConfig(config.copy(isBlocked = true))
                         }
+                    } else {
+                        TelegramLogger.log("[완료리포트] 건너뜀(${config.name}/${config.chatId}): 타이머·집중도 공유 모두 꺼짐")
                     }
                 } catch (e: Exception) {
                     android.util.Log.e("TelegramShare", "전송 실패(${config.chatId})", e)
+                    TelegramLogger.log("[완료리포트] ❌ 전송 중 예외(${config.chatId}): ${e.message}")
                 }
             }
         }

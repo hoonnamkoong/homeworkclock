@@ -653,7 +653,7 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             consecutiveMissedFrames++
             if (consecutiveMissedFrames == 1) firstMissedTime = now
 
-            // 항목 7: 손이 노트 위(필기)면 얼굴이 가려져도 부재 아님(HOLD). 검은 화면(손·몸통 없음)만 ABSENT.
+            // 항목 7: 손이 노트 위(필기)면 얼굴이 가려져도 부재 아님(HOLD). 배경만 보이고 사람 없음(얼굴+몸통 미감지)이면 ABSENT.
             val isWriting = writingActivity >= ConcentrationRules.WRITING_MIN
 
             // 수면(엎드려 잠): 얼굴(눈)이 책상에 닿아 미검출이 10초+ 지속 + 몸통 있음 + 무필기.

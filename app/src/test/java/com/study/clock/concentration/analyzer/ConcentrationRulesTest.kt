@@ -86,7 +86,7 @@ class ConcentrationRulesTest {
     }
 
     @Test fun absent_fires_when_no_face_no_hand_no_body() {
-        // 검은 화면(손·몸통 없음) 지속 → 부재 (ABSENT_THRESHOLD_FRAMES=8 이상)
+        // 배경만 보이고 사람 없음(얼굴+몸통 미감지) 지속 → 부재 (ABSENT_THRESHOLD_FRAMES=8 이상)
         assertEquals("ABSENT", ConcentrationRules.faceAbsentState(missedFrames = 9, isWriting = false, bodyDetected = false))
     }
 

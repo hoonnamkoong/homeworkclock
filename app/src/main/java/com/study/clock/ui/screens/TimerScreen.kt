@@ -18,9 +18,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -51,9 +53,12 @@ fun TimerScreen(
     val currentTask by viewModel.currentTask.collectAsState()
     val totalTimeLeft by viewModel.totalTimeLeft.collectAsState()
     val isSleepMode by viewModel.isSleepMode.collectAsState()
+    val postureNudgeActive by viewModel.postureNudgeActive.collectAsState()
     val showCompletionDialog by viewModel.showCompletionDialog.collectAsState()
     val concentrationState by viewModel.currentConcentrationState.collectAsState()
     val isLoggingEnabled by viewModel.gazeLoggingEnabled.collectAsState()
+    val sessionChartData by viewModel.sessionChartFlow.collectAsState()
+    val concentrationScore by viewModel.currentConcentrationScore.collectAsState()
 
     val totalSecondsAll = remember(tasks) { tasks.sumOf { it.totalSeconds } }
     
@@ -81,11 +86,18 @@ fun TimerScreen(
         onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    LaunchedEffect(isSleepMode) {
+    LaunchedEffect(isSleepMode, postureNudgeActive) {
         activity?.window?.let { window ->
             val layoutParams = window.attributes
-            layoutParams.screenBrightness = if (isSleepMode) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            layoutParams.screenBrightness = when {
+                postureNudgeActive -> 1.0f
+                isSleepMode       -> 0.01f
+                else              -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
             window.attributes = layoutParams
+        }
+        if (postureNudgeActive && viewModel.soundAlertEnabled.value) {
+            com.study.clock.utils.SoundAlertHelper.playLow(context)
         }
     }
 
@@ -421,14 +433,32 @@ fun TimerScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(28.dp)
                         ) {
-                            CozyTimerDial(
-                                tasks = tasks,
-                                currentIndex = currentIndex,
-                                currentTaskTimeLeft = currentTaskTimeLeft,
-                                totalTimeLeft = totalTimeLeft,
-                                totalSecondsAll = totalSecondsAll,
-                                dialSize = 320.dp // 세로모드 기본 크기
-                            )
+                            val showChart = showCompletionDialog || currentIndex >= tasks.size
+                            androidx.compose.animation.AnimatedContent(
+                                targetState = showChart,
+                                transitionSpec = {
+                                    fadeIn(tween(400)) togetherWith fadeOut(tween(200))
+                                },
+                                label = "dial_chart_switch"
+                            ) { isChart ->
+                                if (isChart) {
+                                    SessionChartPanel(
+                                        subject = currentTask?.subject ?: tasks.getOrNull(currentIndex - 1)?.subject,
+                                        score = concentrationScore,
+                                        chartData = sessionChartData,
+                                        modifier = Modifier.size(320.dp)
+                                    )
+                                } else {
+                                    CozyTimerDial(
+                                        tasks = tasks,
+                                        currentIndex = currentIndex,
+                                        currentTaskTimeLeft = currentTaskTimeLeft,
+                                        totalTimeLeft = totalTimeLeft,
+                                        totalSecondsAll = totalSecondsAll,
+                                        dialSize = 320.dp
+                                    )
+                                }
+                            }
 
                             Box(
                                 modifier = Modifier
@@ -524,16 +554,11 @@ fun TimerScreen(
         // 딴짓 경고 오버레이
         val isDistracted = concentrationState == "SPACING_OUT" || concentrationState == "DISTRACTED"
         val feedbackEnabled = viewModel.realtimeFeedbackEnabled.value
-        
+        val soundAlertEnabled = viewModel.soundAlertEnabled.value
+
         LaunchedEffect(isDistracted, isRunning, feedbackEnabled) {
-            if (isRunning && isDistracted && feedbackEnabled) {
-                try {
-                    val notification = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
-                    val r = android.media.RingtoneManager.getRingtone(context, notification)
-                    r.play()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
+            if (isRunning && isDistracted && feedbackEnabled && soundAlertEnabled) {
+                com.study.clock.utils.SoundAlertHelper.playLow(context)
             }
         }
         
@@ -1334,6 +1359,152 @@ private fun formatTime(seconds: Long): String {
     val m = seconds / 60
     val s = seconds % 60
     return "%02d:%02d".format(m, s)
+}
+
+@Composable
+fun SessionChartPanel(
+    subject: String?,
+    score: Int,
+    chartData: List<Int>,
+    modifier: Modifier = Modifier
+) {
+    val scoreColor = when {
+        score >= 80 -> FocusGreen
+        score >= 60 -> FocusYellow
+        else -> FocusRed
+    }
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(32.dp))
+            .background(BgCard)
+            .border(1.dp, BgCardElevated, RoundedCornerShape(32.dp))
+            .padding(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // 헤더: 과목 + 점수
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = subject ?: "학습 완료",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = "$score",
+                        color = scoreColor,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 28.sp
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text("점", color = TextSecondary, fontSize = 12.sp,
+                        modifier = Modifier.padding(bottom = 4.dp))
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (chartData.size >= 2) {
+                Canvas(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    val w = size.width; val h = size.height
+                    val n = chartData.size
+                    val paddingL = 32f; val paddingB = 24f
+                    val chartW = w - paddingL; val chartH = h - paddingB
+                    val step = if (n > 1) chartW / (n - 1) else chartW
+
+                    // 격자선
+                    listOf(0f to "0", 0.5f to "50", 1f to "100").forEach { (ratio, label) ->
+                        val y = chartH * (1f - ratio)
+                        drawLine(color = Color(0xFFE2DDD7),
+                            start = Offset(paddingL, y), end = Offset(w, y), strokeWidth = 1f)
+                        drawContext.canvas.nativeCanvas.drawText(label, paddingL - 6f, y + 8f,
+                            android.graphics.Paint().apply {
+                                color = android.graphics.Color.parseColor("#7A7067")
+                                textSize = 22f
+                                textAlign = android.graphics.Paint.Align.RIGHT
+                            })
+                    }
+
+                    // 좌표 (부재 -1 → null)
+                    val coords: List<Offset?> = chartData.mapIndexed { i, s ->
+                        if (s < 0) null else Offset(paddingL + i * step, chartH - (s / 100f) * chartH)
+                    }
+
+                    // 그라데이션 채움
+                    val area = Path(); var aStarted = false; var lastPt: Offset? = null
+                    for (ci in 0 until n) {
+                        val curr = coords[ci] ?: continue
+                        if (!aStarted) { area.moveTo(curr.x, chartH); area.lineTo(curr.x, curr.y); aStarted = true }
+                        else { val p = lastPt!!; val cpx = (p.x + curr.x) / 2f; area.cubicTo(cpx, p.y, cpx, curr.y, curr.x, curr.y) }
+                        lastPt = curr
+                    }
+                    if (aStarted && lastPt != null) { area.lineTo(lastPt!!.x, chartH); area.close() }
+                    drawPath(area, brush = Brush.verticalGradient(
+                        listOf(AccentGreen.copy(alpha = 0.25f), Color.Transparent), startY = 0f, endY = chartH))
+
+                    // 부재 핑크 밴드
+                    for (ci in 0 until n) {
+                        if (chartData[ci] >= 0) continue
+                        val x0 = paddingL + (if (ci == 0) 0f else ci * step - step / 2f)
+                        val x1 = paddingL + (if (ci == n - 1) (n - 1) * step else ci * step + step / 2f)
+                        drawRect(color = Color(0x37FF7890),
+                            topLeft = Offset(x0, 0f), size = androidx.compose.ui.geometry.Size(x1 - x0, chartH))
+                    }
+
+                    // 곡선 (부재에서 끊김)
+                    val line = Path(); var prevPt: Offset? = null
+                    for (ci in 0 until n) {
+                        val curr = coords[ci]
+                        if (curr == null) { prevPt = null; continue }
+                        if (prevPt == null) line.moveTo(curr.x, curr.y)
+                        else { val cpx = (prevPt.x + curr.x) / 2f; line.cubicTo(cpx, prevPt.y, cpx, curr.y, curr.x, curr.y) }
+                        prevPt = curr
+                    }
+                    drawPath(line, AccentGreen, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+
+                    // 포인트 + 값 레이블
+                    val showEvery = when { n <= 10 -> 1; n <= 20 -> 2; else -> 3 }
+                    val valuePaint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.parseColor("#4A405A")
+                        textSize = 22f; textAlign = android.graphics.Paint.Align.CENTER
+                        typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    }
+                    coords.forEachIndexed { i, pt ->
+                        if (pt == null) return@forEachIndexed
+                        if (i == 0 || i == n - 1 || i % showEvery == 0) {
+                            drawCircle(Color(0xFFA8E6CF), radius = 7f, center = pt)
+                            drawContext.canvas.nativeCanvas.drawText(
+                                "${chartData[i]}", pt.x, pt.y - 12f, valuePaint)
+                        }
+                    }
+
+                    // X축 시간 레이블
+                    val xLabelPaint = android.graphics.Paint().apply {
+                        color = android.graphics.Color.parseColor("#7A7067")
+                        textSize = 20f; textAlign = android.graphics.Paint.Align.CENTER
+                    }
+                    val labelInterval = (n / 4).coerceAtLeast(1)
+                    for (ci in chartData.indices) {
+                        if (ci != 0 && ci != n - 1 && ci % labelInterval != 0) continue
+                        val x = paddingL + ci * step
+                        drawContext.canvas.nativeCanvas.drawText(
+                            "${(ci * 30) / 60}분", x, h - 4f, xLabelPaint)
+                    }
+                }
+            } else {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("공부를 시작하면 차트가 표시됩니다", color = TextSecondary, fontSize = 13.sp)
+                }
+            }
+        }
+    }
 }
 
 private fun concentrationLabel(state: String): String = when (state) {

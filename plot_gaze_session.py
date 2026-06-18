@@ -196,6 +196,7 @@ def plot_session(records, session_name, out_path):
 def main():
     base_dirs = [
         r"C:\Users\Hoon_DT\Downloads\gaze_selected_1780925986521",
+        r"C:\Users\Hoon_DT\Downloads\gaze_selected_1781012882843",
     ]
 
     for base_dir in base_dirs:

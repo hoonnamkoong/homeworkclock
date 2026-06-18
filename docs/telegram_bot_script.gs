@@ -176,8 +176,7 @@ function doGet(e) {
     const chatId = e.parameter.chatId;
     const message = e.parameter.message;
     if (chatId && message) {
-      sendTelegram(chatId, message);
-      return jsonResponse({ success: true });
+      return jsonResponse(sendTelegram(chatId, message));
     }
     return jsonResponse({ success: false, error: 'missing_params' });
   }
@@ -194,8 +193,7 @@ function doGet(e) {
         `🎯 평균 집중도: ${score}점\n` +
         `⏱ 총 학습시간: ${totalMinutes}분\n\n` +
         `숙제시계 알림봇`;
-      sendTelegram(chatId, report);
-      return jsonResponse({ success: true });
+      return jsonResponse(sendTelegram(chatId, report));
     }
     return jsonResponse({ success: false, error: 'missing_params' });
   }
@@ -241,11 +239,16 @@ function doPost(e) {
 // 유틸리티
 // ============================
 function sendTelegram(chatId, text) {
-  UrlFetchApp.fetch(`${TELEGRAM_API}/sendMessage`, {
+  const response = UrlFetchApp.fetch(`${TELEGRAM_API}/sendMessage`, {
     method: 'post',
     contentType: 'application/json',
-    payload: JSON.stringify({ chat_id: chatId, text: text })
+    payload: JSON.stringify({ chat_id: chatId, text: text }),
+    muteHttpExceptions: true
   });
+  const data = JSON.parse(response.getContentText());
+  if (data.ok) return { success: true };
+  if (data.error_code === 403) return { success: false, error: 'blocked_by_user' };
+  return { success: false, error: data.description || 'telegram_error' };
 }
 
 // base64 JPEG을 multipart로 텔레그램 sendPhoto에 전송한다.

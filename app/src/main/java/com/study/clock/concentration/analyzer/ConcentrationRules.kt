@@ -57,7 +57,7 @@ object ConcentrationRules {
      * - 비필기 + 짧은 드롭(<임계)도 HOLD(카메라 프레임 드롭 보호).
      * - 비필기 + 지속 미감지(>=임계):
      *   - bodyDetected=true → OUT_OF_FRAME (상체는 있으나 얼굴만 가림, e.g. 독서 자세)
-     *   - bodyDetected=false → ABSENT (자리 완전 비움, e.g. 검은 화면)
+     *   - bodyDetected=false → ABSENT (자리 완전 비움: 배경만 보이고 사람 없음)
      */
     fun faceAbsentState(missedFrames: Int, isWriting: Boolean, bodyDetected: Boolean): String {
         if (isWriting) return "HOLD"

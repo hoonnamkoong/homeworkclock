@@ -182,8 +182,13 @@ fun SettingsScreen(
                                         checked = viewModel.realtimeFeedbackEnabled.value,
                                         onCheckedChange = { viewModel.realtimeFeedbackEnabled.value = it }
                                     )
+                                    HcToggleRow(
+                                        label = "알림 소리 (볼륨 10%)",
+                                        checked = viewModel.soundAlertEnabled.value,
+                                        onCheckedChange = { viewModel.soundAlertEnabled.value = it }
+                                    )
                                     Spacer(modifier = Modifier.height(8.dp))
-                                    
+
                                     Spacer(modifier = Modifier.height(8.dp))
                                     HcToggleRow(
                                         label = "🛠️ [개발용] 로 데이터 & 영상 보존",

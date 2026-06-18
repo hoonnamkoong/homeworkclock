@@ -573,11 +573,24 @@ fun RecordItem(record: ConcentrationRecord) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Canvas(modifier = Modifier.fillMaxWidth().height(32.dp)) {
                     val w = size.width; val h = size.height
-                    val step = w / (chartPoints.size - 1).coerceAtLeast(1)
-                    val path = Path()
+                    val n = chartPoints.size
+                    val step = w / (n - 1).coerceAtLeast(1)
+                    // 부재(-1) 구간 핑크 밴드
                     chartPoints.forEachIndexed { i, score ->
+                        if (score < 0) {
+                            val x0 = (if (i == 0) 0f else i * step - step / 2f)
+                            val x1 = (if (i == n - 1) w else i * step + step / 2f)
+                            drawRect(color = Color(0x37FF7890), topLeft = androidx.compose.ui.geometry.Offset(x0, 0f), size = androidx.compose.ui.geometry.Size(x1 - x0, h))
+                        }
+                    }
+                    // 선 (부재 구간에서 끊김)
+                    val path = Path()
+                    var prevX = -1f; var prevY = -1f
+                    chartPoints.forEachIndexed { i, score ->
+                        if (score < 0) { prevX = -1f; prevY = -1f; return@forEachIndexed }
                         val x = i * step; val y = h - (score / 100f) * h
-                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        if (prevX < 0f) path.moveTo(x, y) else path.lineTo(x, y)
+                        prevX = x; prevY = y
                     }
                     drawPath(path, Color(0xFF5B6CF9), style = Stroke(width = 2.5f, cap = StrokeCap.Round))
                 }
@@ -619,28 +632,51 @@ fun RecordItem(record: ConcentrationRecord) {
                             drawContext.canvas.nativeCanvas.drawText(label, paddingL - 6f, y + 9f, yLabelPaint)
                         }
                         if (n > 0) {
-                            val coords = chartPoints.mapIndexed { i, score ->
-                                Offset(paddingL + i * step, chartH - (score / 100f) * chartH)
+                            // coords: 부재(-1)는 null
+                            val coords: List<Offset?> = chartPoints.mapIndexed { i, score ->
+                                if (score < 0) null
+                                else Offset(paddingL + i * step, chartH - (score / 100f) * chartH)
                             }
-                            val area = Path().apply {
-                                moveTo(coords.first().x, chartH); lineTo(coords.first().x, coords.first().y)
-                                for (i in 1 until coords.size) {
-                                    val p = coords[i - 1]; val c = coords[i]; val cpx = (p.x + c.x) / 2f
-                                    cubicTo(cpx, p.y, cpx, c.y, c.x, c.y)
+
+                            // 그라데이션 채움 (부재 구간 브리지)
+                            val area = Path()
+                            var areaStarted = false; var lastPt: Offset? = null
+                            for (ci in 0 until n) {
+                                val curr = coords[ci] ?: continue
+                                if (!areaStarted) {
+                                    area.moveTo(curr.x, chartH); area.lineTo(curr.x, curr.y); areaStarted = true
+                                } else {
+                                    val p = lastPt!!; val cpx = (p.x + curr.x) / 2f
+                                    area.cubicTo(cpx, p.y, cpx, curr.y, curr.x, curr.y)
                                 }
-                                lineTo(coords.last().x, chartH); close()
+                                lastPt = curr
                             }
+                            if (areaStarted && lastPt != null) { area.lineTo(lastPt!!.x, chartH); area.close() }
                             drawPath(area, brush = Brush.verticalGradient(listOf(Color(0xFF5B6CF9).copy(alpha = 0.20f), Color.Transparent), startY = 0f, endY = chartH))
-                            val line = Path().apply {
-                                moveTo(coords.first().x, coords.first().y)
-                                for (i in 1 until coords.size) {
-                                    val p = coords[i - 1]; val c = coords[i]; val cpx = (p.x + c.x) / 2f
-                                    cubicTo(cpx, p.y, cpx, c.y, c.x, c.y)
-                                }
+
+                            // 부재 구간 핑크 밴드
+                            for (ci in 0 until n) {
+                                if (chartPoints[ci] >= 0) continue
+                                val x0 = paddingL + (if (ci == 0) 0f else ci * step - step / 2f)
+                                val x1 = paddingL + (if (ci == n - 1) (n - 1) * step else ci * step + step / 2f)
+                                drawRect(color = Color(0x37FF7890), topLeft = Offset(x0, 0f), size = androidx.compose.ui.geometry.Size(x1 - x0, chartH))
+                            }
+
+                            // 곡선 본체 (부재에서 끊김)
+                            val line = Path(); var prevPt: Offset? = null
+                            for (ci in 0 until n) {
+                                val curr = coords[ci]
+                                if (curr == null) { prevPt = null; continue }
+                                if (prevPt == null) line.moveTo(curr.x, curr.y)
+                                else { val cpx = (prevPt.x + curr.x) / 2f; line.cubicTo(cpx, prevPt.y, cpx, curr.y, curr.x, curr.y) }
+                                prevPt = curr
                             }
                             drawPath(line, chartLineColor, style = Stroke(width = 3.5f, cap = StrokeCap.Round))
+
+                            // 데이터 포인트 (부재 건너뜀)
                             val showEvery = when { n <= 10 -> 1; n <= 20 -> 2; else -> 3 }
                             coords.forEachIndexed { i, pt ->
+                                if (pt == null) return@forEachIndexed
                                 if (i == 0 || i == n - 1 || i % showEvery == 0) {
                                     drawCircle(Color.White, radius = 6f, center = pt)
                                     drawCircle(chartLineColor, radius = 4f, center = pt)
