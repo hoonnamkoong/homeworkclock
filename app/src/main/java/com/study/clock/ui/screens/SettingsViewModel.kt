@@ -221,7 +221,7 @@ class SettingsViewModel(
         accumulatedDistractedSeconds = 0L
         accumulatedDrowsySeconds = 0L
         accumulatedOutOfFrameSeconds = 0L
-        sendTelegramMessage("${task.subject} ${task.category} ${task.totalSeconds / 60}분 과제를 시작합니다.")
+        sendTelegramMessage("${task.subject} 과제, 예상 ${task.totalSeconds / 60}분을 시작합니다.")
         
         // 개발자 백데이터 로깅 시작
         if (gazeLoggingEnabled.value) {

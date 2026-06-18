@@ -75,9 +75,9 @@ object ChartImageRenderer {
         totalSeconds: Long, focusedSeconds: Long, absentSeconds: Long,
         pad: Float, width: Float
     ) {
-        val totalMin     = totalSeconds / 60
-        val absentMin    = absentSeconds / 60
-        val endurancePct = if (totalSeconds > 0) ((focusedSeconds.toFloat() / totalSeconds) * 100).toInt() else 0
+        val totalMin   = totalSeconds / 60
+        val absentMin  = absentSeconds / 60
+        val seatingMin = ((totalSeconds - absentSeconds).coerceAtLeast(0L)) / 60
 
         // 과목명
         val subjectPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -107,7 +107,7 @@ object ChartImageRenderer {
         // 통계 3개
         val stats = listOf(
             Triple("⏱ ${totalMin}분", "공부", Color.parseColor("#A8E6CF")),
-            Triple("✅ ${endurancePct}%", "착석", Color.parseColor("#B4D4FF")),
+            Triple("✅ ${seatingMin}분", "착석", Color.parseColor("#B4D4FF")),
             Triple("🚶 ${absentMin}분", "부재", Color.parseColor("#FFC6D3"))
         )
         val statW = 155f; val statH = 44f; val statY = pad + 56f
@@ -259,7 +259,15 @@ object ChartImageRenderer {
             color = AXIS_TEXT; textSize = 22f; textAlign = Paint.Align.CENTER
         }
         for (k in chartData.indices) {
-            if (k != 0 && k != n - 1 && k % labelInterval != 0) continue
+            val isFirst    = k == 0
+            val isLast     = k == n - 1
+            val isInterval = k % labelInterval == 0
+            if (!isFirst && !isInterval && !isLast) continue
+            // 마지막 레이블이 바로 앞 구간 레이블과 너무 가까우면 겹침 방지
+            if (isLast && !isFirst && !isInterval) {
+                val prevIntervalK = (k / labelInterval) * labelInterval
+                if (k - prevIntervalK <= labelInterval / 2) continue
+            }
             canvas.drawText("${(k * 30) / 60}분", xOf(k), cBottom + 28f, xLabelPaint)
         }
     }
