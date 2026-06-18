@@ -18,4 +18,7 @@ interface ConcentrationDao {
 
     @Query("SELECT * FROM concentration_records WHERE timestamp BETWEEN :startDate AND :endDate ORDER BY timestamp DESC")
     fun getRecordsByDateRange(startDate: Long, endDate: Long): Flow<List<ConcentrationRecord>>
+
+    @Query("DELETE FROM concentration_records WHERE timestamp < :cutoff")
+    suspend fun deleteOlderThan(cutoff: Long)
 }
