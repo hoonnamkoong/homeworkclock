@@ -428,6 +428,7 @@ class SettingsViewModel(
         currentIndex.value = 0
         currentTaskTimeLeft.value = 0L
         showCompletionDialog.value = false
+        accumulatedFocusedSeconds = 0L
         accumulatedAbsentSeconds = 0L
         accumulatedDistractedSeconds = 0L
         accumulatedDrowsySeconds = 0L
