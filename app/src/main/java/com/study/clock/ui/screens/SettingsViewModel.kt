@@ -15,6 +15,7 @@ import com.study.clock.concentration.config.AnalysisConfig
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class SettingsViewModel(
     private val repository: SettingsRepository,
@@ -84,11 +85,20 @@ class SettingsViewModel(
     val currentConcentrationScore = MutableStateFlow(100)
     
     val realtimeFeedbackEnabled = androidx.compose.runtime.mutableStateOf(false)
+    val soundAlertEnabled = androidx.compose.runtime.mutableStateOf(false)
     var accumulatedAbsentSeconds = 0L
+    var accumulatedDistractedSeconds = 0L
+    var accumulatedDrowsySeconds = 0L
+    var accumulatedOutOfFrameSeconds = 0L
     val sessionChartData = mutableListOf<Int>()
+    private val _sessionChartFlow = MutableStateFlow<List<Int>>(emptyList())
+    val sessionChartFlow: StateFlow<List<Int>> = _sessionChartFlow.asStateFlow()
     
     val inactivitySeconds = MutableStateFlow(0)
     val isSleepMode = MutableStateFlow(false)
+    val postureNudgeActive = MutableStateFlow(false)  // 자세 이상 넛지: 화면 최대 밝기로 깨움
+    private var badPostureSeconds = 0
+    private var nudgeJob: Job? = null
     
     // 신규: 집중도 기록 데이터
     val allRecords = concentrationDao.getAllRecords().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -100,6 +110,10 @@ class SettingsViewModel(
             if (uid != null) {
                 repository.saveStudentId(uid)
             }
+        }
+        viewModelScope.launch {
+            val cutoff = System.currentTimeMillis() - 365L * 24 * 3600 * 1000
+            concentrationDao.deleteOlderThan(cutoff)
         }
     }
 
@@ -185,7 +199,6 @@ class SettingsViewModel(
 
     fun startPairing(targetName: String) { shareManager.startPairing(targetName) }
     private var accumulatedFocusedSeconds = 0L
-    private var accumulatedDistractedSeconds = 0L
 
     fun disconnectParent() { shareManager.disconnectParent() }
     fun getPairingDeepLink(): String = shareManager.getPairingDeepLink()
@@ -204,7 +217,7 @@ class SettingsViewModel(
         inactivitySeconds.value = 0
         isSleepMode.value = false
         accumulatedFocusedSeconds = 0L
-        accumulatedDistractedSeconds = 0L
+        accumulatedAbsentSeconds = 0L
         sendTelegramMessage("${task.subject} ${task.category} ${task.totalSeconds / 60}분 과제를 시작합니다.")
         
         // 개발자 백데이터 로깅 시작
@@ -236,17 +249,22 @@ class SettingsViewModel(
                     currentTaskTimeLeft.value -= 1
                     inactivitySeconds.value += 1
 
-                    // 1초 단위로 착석(Endurance) 여부 판별 (ABSENT면 이탈, 그 외는 착석 유지)
-                    if (currentConcentrationState.value == "ABSENT") {
-                        accumulatedDistractedSeconds++
-                    } else {
-                        accumulatedFocusedSeconds++
+                    // 1초 단위 상태별 집계
+                    when (currentConcentrationState.value) {
+                        "ABSENT"                      -> accumulatedAbsentSeconds++
+                        "DISTRACTED"                  -> accumulatedDistractedSeconds++
+                        "DROWSY", "FALLING_ASLEEP"    -> accumulatedDrowsySeconds++
+                        "OUT_OF_FRAME"                -> accumulatedOutOfFrameSeconds++
+                        else                          -> accumulatedFocusedSeconds++
                     }
 
-                    // 30초마다 집중도 점수 샘플링 → 차트 데이터
+                    // 30초마다 집중도 점수 샘플링 → 차트 데이터 (-1 = 부재 구간 마커)
                     val elapsed = currentTask.value?.totalSeconds?.minus(currentTaskTimeLeft.value) ?: 0L
                     if (elapsed > 0 && elapsed % 30L == 0L) {
-                        sessionChartData.add(currentConcentrationScore.value)
+                        val sample = if (currentConcentrationState.value == "ABSENT") -1
+                                     else currentConcentrationScore.value
+                        sessionChartData.add(sample)
+                        _sessionChartFlow.value = sessionChartData.toList()
                     }
                     
                     currentTask.value?.let { task ->
@@ -256,10 +274,26 @@ class SettingsViewModel(
                                 "${task.subject} 종료까지 ${currentTaskTimeLeft.value / 60}분 남았습니다!",
                                 isCompletion = false
                             )
+                            if (soundAlertEnabled.value) {
+                                com.study.clock.utils.SoundAlertHelper.playLow(repository.context)
+                            }
                         }
                     }
 
                     if (inactivitySeconds.value >= 60) isSleepMode.value = true
+
+                    // 자세 넛지: 수면 모드 중 DISTRACTED·OUT_OF_FRAME이 10초 이상 지속 → 화면 최대 밝기로 깨움
+                    val badPosture = currentConcentrationState.value in setOf("DISTRACTED", "OUT_OF_FRAME")
+                    if (badPosture) badPostureSeconds++ else badPostureSeconds = 0
+                    if (isSleepMode.value && !postureNudgeActive.value && badPostureSeconds >= 10) {
+                        badPostureSeconds = 0
+                        postureNudgeActive.value = true
+                        nudgeJob?.cancel()
+                        nudgeJob = viewModelScope.launch {
+                            delay(7_000L)
+                            postureNudgeActive.value = false
+                        }
+                    }
 
                     if (currentTaskTimeLeft.value <= 0L) {
                         isRunning.value = false
@@ -268,6 +302,9 @@ class SettingsViewModel(
                         com.study.clock.ml.GazeDataLogger.stopSession()
                         currentTask.value?.let { task ->
                             notificationHelper?.showNotification("과제 완료", "${task.subject} 시간이 종료되었습니다!", isCompletion = true)
+                            if (soundAlertEnabled.value) {
+                                com.study.clock.utils.SoundAlertHelper.playLow(repository.context)
+                            }
                         }
                     }
                 }
@@ -290,13 +327,20 @@ class SettingsViewModel(
 
     fun completeTask() {
         val task = currentTask.value
-        val score = currentConcentrationScore.value
         val subject = task?.subject ?: "기타"
         val totalSec = task?.totalSeconds ?: 0L
         val now = System.currentTimeMillis()
         val chartSnapshot = sessionChartData.toList()
 
         val actualSeconds = totalSec - currentTaskTimeLeft.value
+
+        // 총점 = 착석 구간 평균 × 착석률 (부재 시간 패널티 반영)
+        val score = if (chartSnapshot.isEmpty()) {
+            currentConcentrationScore.value
+        } else {
+            val presenceRatio = accumulatedFocusedSeconds.toDouble() / actualSeconds.coerceAtLeast(1L)
+            (chartSnapshot.average() * presenceRatio).roundToInt().coerceIn(0, 100)
+        }
 
         // 완료 텍스트(점수 제외) → 차트 이미지 순으로 순차 전송
         shareManager.sendCompletionAndReport(
@@ -319,7 +363,10 @@ class SettingsViewModel(
                     focusedSeconds = accumulatedFocusedSeconds,
                     distractedSeconds = accumulatedDistractedSeconds,
                     absentSeconds = accumulatedAbsentSeconds,
-                    chartData = Gson().toJson(chartSnapshot)
+                    chartData = Gson().toJson(chartSnapshot),
+                    plannedSeconds = task?.totalSeconds ?: 0L,
+                    drowsySeconds = accumulatedDrowsySeconds,
+                    outOfFrameSeconds = accumulatedOutOfFrameSeconds
                 )
             )
         }
@@ -343,7 +390,13 @@ class SettingsViewModel(
         startTimer()
     }
 
-    fun resetSleepMode() { inactivitySeconds.value = 0; isSleepMode.value = false }
+    fun resetSleepMode() {
+        inactivitySeconds.value = 0
+        isSleepMode.value = false
+        postureNudgeActive.value = false
+        nudgeJob?.cancel()
+        badPostureSeconds = 0
+    }
     fun resetInactivity() = resetSleepMode()
 
 
@@ -373,7 +426,11 @@ class SettingsViewModel(
         currentTaskTimeLeft.value = 0L
         showCompletionDialog.value = false
         accumulatedAbsentSeconds = 0L
+        accumulatedDistractedSeconds = 0L
+        accumulatedDrowsySeconds = 0L
+        accumulatedOutOfFrameSeconds = 0L
         sessionChartData.clear()
+        _sessionChartFlow.value = emptyList()
         if (!keepTasks) {
             _confirmedTasks.value = emptyList()
             resetSelection()
