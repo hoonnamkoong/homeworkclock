@@ -218,6 +218,9 @@ class SettingsViewModel(
         isSleepMode.value = false
         accumulatedFocusedSeconds = 0L
         accumulatedAbsentSeconds = 0L
+        accumulatedDistractedSeconds = 0L
+        accumulatedDrowsySeconds = 0L
+        accumulatedOutOfFrameSeconds = 0L
         sendTelegramMessage("${task.subject} ${task.category} ${task.totalSeconds / 60}분 과제를 시작합니다.")
         
         // 개발자 백데이터 로깅 시작
