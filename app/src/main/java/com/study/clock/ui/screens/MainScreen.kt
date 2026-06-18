@@ -570,6 +570,10 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                         RecordItem(record)
                     }
                 }
+                item {
+                    MonthlyReportCard(allRecords = records)
+                }
+                item { Spacer(Modifier.height(16.dp)) }
             }
         }
     } else {
@@ -627,6 +631,10 @@ fun ConcentrationTab(viewModel: SettingsViewModel) {
                 RecordItem(record)
             }
         }
+        item {
+            MonthlyReportCard(allRecords = records)
+        }
+        item { Spacer(Modifier.height(16.dp)) }
     }
     }
 }
@@ -650,6 +658,11 @@ private fun ConcentrationSettingsCard(viewModel: SettingsViewModel, gazeLoggingE
                         label = "실시간 피드백 (딴짓 알림)",
                         checked = viewModel.realtimeFeedbackEnabled.value,
                         onCheckedChange = { viewModel.realtimeFeedbackEnabled.value = it }
+                    )
+                    HcToggleRow(
+                        label = "알림 소리 (볼륨 10%)",
+                        checked = viewModel.soundAlertEnabled.value,
+                        onCheckedChange = { viewModel.soundAlertEnabled.value = it }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1359,6 +1372,7 @@ fun ShareTab(viewModel: SettingsViewModel) {
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     var showLinkDialog by remember { mutableStateOf(false) }
+    var showSendLogDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.fetchConnections()
@@ -1431,7 +1445,62 @@ fun ShareTab(viewModel: SettingsViewModel) {
                 }
             )
         }
+        item {
+            HcCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showSendLogDialog = true }
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("📋 전송 로그 (문제 진단)", color = TextPrimary, fontSize = 16.sp)
+                    Text("보기", color = TextSecondary, fontSize = 14.sp)
+                }
+            }
+        }
     }
+
+    if (showSendLogDialog) {
+        TelegramSendLogDialog(onDismiss = { showSendLogDialog = false })
+    }
+}
+
+@Composable
+fun TelegramSendLogDialog(onDismiss: () -> Unit) {
+    val logEntries by com.study.clock.data.TelegramLogger.entries.collectAsState()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("텔레그램 전송 로그", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            if (logEntries.isEmpty()) {
+                Text(
+                    "기록된 로그가 없습니다.\n타이머 시작·종료 시 발송 단계가 기록됩니다.",
+                    color = TextSecondary, fontSize = 13.sp
+                )
+            } else {
+                LazyColumn(modifier = Modifier.heightIn(max = 400.dp)) {
+                    items(logEntries.reversed()) { entry ->
+                        Text(
+                            entry,
+                            color = if ("❌" in entry) FocusRed else TextSecondary,
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            modifier = Modifier.padding(vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { com.study.clock.data.TelegramLogger.clear() }) {
+                Text("지우기", color = FocusRed)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
+    )
 }
 
 
