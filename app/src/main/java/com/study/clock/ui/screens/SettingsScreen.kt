@@ -177,15 +177,17 @@ fun SettingsScreen(
                                     onCheckedChange = { concentrationEnabled = it }
                                 )
                                 if (concentrationEnabled) {
+                                    val feedbackOn by viewModel.realtimeFeedbackEnabled.collectAsState()
+                                    val soundOn by viewModel.soundAlertEnabled.collectAsState()
                                     HcToggleRow(
-                                        label = "실시간 피드백 (딴짓 알림)",
-                                        checked = viewModel.realtimeFeedbackEnabled.value,
-                                        onCheckedChange = { viewModel.realtimeFeedbackEnabled.value = it }
+                                        label = "실시간 경고 (부재·집중 저하 환기)",
+                                        checked = feedbackOn,
+                                        onCheckedChange = { viewModel.setRealtimeFeedbackEnabled(it) }
                                     )
                                     HcToggleRow(
-                                        label = "알림 소리 (볼륨 10%)",
-                                        checked = viewModel.soundAlertEnabled.value,
-                                        onCheckedChange = { viewModel.soundAlertEnabled.value = it }
+                                        label = "경고음",
+                                        checked = soundOn,
+                                        onCheckedChange = { viewModel.setSoundAlertEnabled(it) }
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
 

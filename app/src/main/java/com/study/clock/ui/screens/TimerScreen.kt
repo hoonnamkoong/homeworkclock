@@ -86,19 +86,36 @@ fun TimerScreen(
         onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    LaunchedEffect(isSleepMode, postureNudgeActive) {
+    val activeAlert by viewModel.activeAlert.collectAsState()
+    val alertEscalated by viewModel.alertEscalated.collectAsState()
+    // 번쩍임 오버레이의 현재 불투명도. 경고가 오면 몇 차례 깜빡인다.
+    val alertFlash = remember { Animatable(0f) }
+
+    LaunchedEffect(isSleepMode, postureNudgeActive, activeAlert) {
         activity?.window?.let { window ->
             val layoutParams = window.attributes
+            // 경고 중에는 화면이 어두워져 있어도 즉시 최대 밝기로 되살린다 — 안 그러면 학생이 못 본다.
             layoutParams.screenBrightness = when {
-                postureNudgeActive -> 1.0f
-                isSleepMode       -> 0.01f
-                else              -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                activeAlert != null -> 1.0f
+                postureNudgeActive  -> 1.0f
+                isSleepMode         -> 0.01f
+                else                -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
             window.attributes = layoutParams
         }
-        if (postureNudgeActive && viewModel.soundAlertEnabled.value) {
-            com.study.clock.utils.SoundAlertHelper.playLow(context)
+    }
+
+    // 환기 경고: 경고음 + 화면 번쩍임 3회 → 처리 후 비움
+    LaunchedEffect(activeAlert) {
+        val alert = activeAlert ?: return@LaunchedEffect
+        if (viewModel.soundAlertEnabled.value) {
+            com.study.clock.utils.SoundAlertHelper.playAlert(context, alertEscalated)
         }
+        repeat(if (alertEscalated) 5 else 3) {
+            alertFlash.animateTo(0.55f, animationSpec = tween(140))
+            alertFlash.animateTo(0f, animationSpec = tween(260))
+        }
+        viewModel.clearAlert()
     }
 
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
@@ -551,17 +568,37 @@ fun TimerScreen(
             }
         }
 
-        // 딴짓 경고 오버레이
-        val isDistracted = concentrationState == "SPACING_OUT" || concentrationState == "DISTRACTED"
-        val feedbackEnabled = viewModel.realtimeFeedbackEnabled.value
-        val soundAlertEnabled = viewModel.soundAlertEnabled.value
-
-        LaunchedEffect(isDistracted, isRunning, feedbackEnabled) {
-            if (isRunning && isDistracted && feedbackEnabled && soundAlertEnabled) {
-                com.study.clock.utils.SoundAlertHelper.playLow(context)
+        // 환기 경고 번쩍임 — 화면 전체를 짧게 붉게 덮고 무엇 때문인지 알려준다.
+        if (alertFlash.value > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(FocusRed.copy(alpha = alertFlash.value)),
+                contentAlignment = Alignment.Center
+            ) {
+                val message = when (activeAlert) {
+                    com.study.clock.concentration.engine.AlertKind.ABSENT     -> "자리로 돌아와 주세요"
+                    com.study.clock.concentration.engine.AlertKind.LOW_SCORE  -> "집중이 흐트러졌어요. 다시 해볼까요?"
+                    com.study.clock.concentration.engine.AlertKind.DISTRACTED -> "잠깐 쉬었다 할까요?"
+                    null -> ""
+                }
+                if (message.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(32.dp))
+                            .background(TextPrimary.copy(alpha = 0.9f))
+                            .padding(horizontal = 28.dp, vertical = 16.dp)
+                    ) {
+                        Text(message, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    }
+                }
             }
         }
-        
+
+        // 딴짓 경고 오버레이 (지속 표시). 소리는 경고 엔진이 쿨다운과 함께 일원 관리한다.
+        val isDistracted = concentrationState == "SPACING_OUT" || concentrationState == "DISTRACTED"
+        val feedbackEnabled by viewModel.realtimeFeedbackEnabled.collectAsState()
+
         androidx.compose.animation.AnimatedVisibility(
             visible = isRunning && isDistracted && feedbackEnabled,
             enter = fadeIn(animationSpec = tween(300)),
@@ -584,7 +621,7 @@ fun TimerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "딴짓은 그만! 다시 집중해주세요 😡",
+                        "집중이 흐트러진 것 같아요",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
@@ -617,7 +654,7 @@ fun TimerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "몸을 움직이지 말고 바른 자세로 학습하세요",
+                        "얼굴이 화면에서 벗어났어요. 자세를 바로 해볼까요?",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,

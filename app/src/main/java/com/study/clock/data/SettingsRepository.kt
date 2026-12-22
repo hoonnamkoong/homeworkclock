@@ -17,9 +17,28 @@ class SettingsRepository(val context: Context) {
     private val CONNECTIONS_CONFIG = stringPreferencesKey("connections_config")
     private val GAZE_LOGGING_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("gaze_logging_enabled")
     private val MY_NAME_KEY = stringPreferencesKey("my_name")
+    private val REALTIME_FEEDBACK_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("realtime_feedback_enabled")
+    private val SOUND_ALERT_ENABLED = androidx.datastore.preferences.core.booleanPreferencesKey("sound_alert_enabled")
 
     val gazeLoggingEnabled: Flow<Boolean> = context.dataStore.data.map {
         it[GAZE_LOGGING_ENABLED] ?: false
+    }
+
+    // 실시간 경고(화면 환기)·경고음. 기본 켬 — 꺼져 있으면 학생에게 피드백이 전혀 닿지 않는다.
+    val realtimeFeedbackEnabled: Flow<Boolean> = context.dataStore.data.map {
+        it[REALTIME_FEEDBACK_ENABLED] ?: true
+    }
+
+    val soundAlertEnabled: Flow<Boolean> = context.dataStore.data.map {
+        it[SOUND_ALERT_ENABLED] ?: true
+    }
+
+    suspend fun saveRealtimeFeedbackEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[REALTIME_FEEDBACK_ENABLED] = enabled }
+    }
+
+    suspend fun saveSoundAlertEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[SOUND_ALERT_ENABLED] = enabled }
     }
 
     // 학생 고유 ID (기기 식별용)

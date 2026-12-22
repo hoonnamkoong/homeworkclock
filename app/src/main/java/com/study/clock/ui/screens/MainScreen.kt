@@ -136,11 +136,14 @@ fun TimerTab(
             viewModel = viewModel,
             onStartTimer = onStartTimer,
             subjects = subjects,
+            categories = categories,
             confirmedTasks = confirmedTasks,
             currentSubject = currentSubject,
+            currentCategory = currentCategory,
             currentTime = currentTime,
             currentReminders = currentReminders,
             onAddSubject = { showAddSubjectDialog = true },
+            onAddCategory = { showAddCategoryDialog = true },
             onCustomTime = { showCustomTimeDialog = true }
         )
     } else {
@@ -263,11 +266,14 @@ private fun TimerTabLandscape(
     viewModel: SettingsViewModel,
     onStartTimer: (List<HomeworkTask>) -> Unit,
     subjects: List<String>,
+    categories: List<String>,
     confirmedTasks: List<HomeworkTask>,
     currentSubject: String?,
+    currentCategory: String?,
     currentTime: Long,
     currentReminders: Set<Long>,
     onAddSubject: () -> Unit,
+    onAddCategory: () -> Unit,
     onCustomTime: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -296,12 +302,24 @@ private fun TimerTabLandscape(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
-                    SettingsSection(title = "과목 선택") {
-                        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            subjects.forEach { sub ->
-                                SelectableButton(text = sub, isSelected = currentSubject == sub, onClick = { viewModel.currentSubject.value = sub })
+                    // 가로 모드는 세로 공간이 좁아 과목·구분을 한 카드에 구분선으로 묶는다.
+                    SettingsSection(title = "과목 · 구분 선택") {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("과목", color = TextSecondary, fontSize = 12.sp)
+                            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                subjects.forEach { sub ->
+                                    SelectableButton(text = sub, isSelected = currentSubject == sub, onClick = { viewModel.currentSubject.value = sub })
+                                }
+                                AddButton(onClick = onAddSubject)
                             }
-                            AddButton(onClick = onAddSubject)
+                            Divider(color = BgCardElevated, thickness = 1.dp)
+                            Text("구분", color = TextSecondary, fontSize = 12.sp)
+                            FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                categories.forEach { cat ->
+                                    SelectableButton(text = cat, isSelected = currentCategory == cat, onClick = { viewModel.currentCategory.value = cat })
+                                }
+                                AddButton(onClick = onAddCategory)
+                            }
                         }
                     }
                     if (currentSubject != null) {
@@ -654,10 +672,18 @@ private fun ConcentrationSettingsCard(viewModel: SettingsViewModel, gazeLoggingE
                     onCheckedChange = { concentrationEnabled = it }
                 )
                 if (concentrationEnabled) {
+                    val feedbackOn by viewModel.realtimeFeedbackEnabled.collectAsState()
+                    val soundOn by viewModel.soundAlertEnabled.collectAsState()
                     HcToggleRow(
-                        label = "실시간 피드백 (딴짓 알림)",
-                        checked = viewModel.realtimeFeedbackEnabled.value,
-                        onCheckedChange = { viewModel.realtimeFeedbackEnabled.value = it }
+                        label = "실시간 경고 (부재·집중 저하 환기)",
+                        checked = feedbackOn,
+                        onCheckedChange = { viewModel.setRealtimeFeedbackEnabled(it) }
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    HcToggleRow(
+                        label = "경고음",
+                        checked = soundOn,
+                        onCheckedChange = { viewModel.setSoundAlertEnabled(it) }
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Spacer(modifier = Modifier.height(8.dp))

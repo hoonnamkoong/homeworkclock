@@ -82,14 +82,40 @@ class SettingsViewModel(
     
     // 집중도 관련 상태 — 분석/점수는 ConcentrationAnalyzer(단일 진실원)가 산출하고 결과만 수신
     val currentConcentrationState = MutableStateFlow("CALIBRATING")
-    val currentConcentrationScore = MutableStateFlow(100)
+    // 초기값 0: 측정 전에는 "아직 점수 없음". 100으로 두면 카메라가 한 번도 안 돈 세션이 만점으로 보고된다.
+    val currentConcentrationScore = MutableStateFlow(0)
     
-    val realtimeFeedbackEnabled = androidx.compose.runtime.mutableStateOf(false)
-    val soundAlertEnabled = androidx.compose.runtime.mutableStateOf(false)
+    // DataStore 영속(기본 켬). 예전엔 mutableStateOf(false)라 앱을 다시 켤 때마다 꺼져 있었다.
+    val realtimeFeedbackEnabled = repository.realtimeFeedbackEnabled.stateIn(
+        viewModelScope, SharingStarted.Eagerly, true
+    )
+    val soundAlertEnabled = repository.soundAlertEnabled.stateIn(
+        viewModelScope, SharingStarted.Eagerly, true
+    )
+
+    fun setRealtimeFeedbackEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.saveRealtimeFeedbackEnabled(enabled) }
+    }
+
+    fun setSoundAlertEnabled(enabled: Boolean) {
+        viewModelScope.launch { repository.saveSoundAlertEnabled(enabled) }
+    }
+
+    // 화면 환기 경고: 화면이 어두워져 있어도 다시 밝히고 번쩍임+경고음으로 알린다.
+    private val alertEvaluator = com.study.clock.concentration.engine.AlertEvaluator()
+
+    /** 발생한 경고(1회성). 화면이 처리한 뒤 clearAlert()로 비운다. */
+    val activeAlert = MutableStateFlow<com.study.clock.concentration.engine.AlertKind?>(null)
+    /** 같은 경고가 오래 지속되는 중인지 — 2차(더 크게) 판단용. */
+    val alertEscalated = MutableStateFlow(false)
     var accumulatedAbsentSeconds = 0L
     var accumulatedDistractedSeconds = 0L
     var accumulatedDrowsySeconds = 0L
     var accumulatedOutOfFrameSeconds = 0L
+    // 측정 불가(보정 중·분석 오류·카메라 미동작) 시간. 집중 시간과 반드시 분리해 집계한다.
+    var accumulatedUnmeasuredSeconds = 0L
+    // 현재 과제의 실제 경과 초(벽시계 기준 누적). 연장해도 이어서 증가한다.
+    private var taskElapsedSeconds = 0L
     val sessionChartData = mutableListOf<Int>()
     private val _sessionChartFlow = MutableStateFlow<List<Int>>(emptyList())
     val sessionChartFlow: StateFlow<List<Int>> = _sessionChartFlow.asStateFlow()
@@ -213,19 +239,29 @@ class SettingsViewModel(
         if (currentTaskTimeLeft.value <= 0L) {
             currentTaskTimeLeft.value = task.totalSeconds
         }
+        // 경과가 0이면 새 과제 시작, 아니면 연장 재개. 재개 때 집계·차트를 지우면 연장 전 기록이 사라진다.
+        val isFreshStart = taskElapsedSeconds == 0L
         isRunning.value = true
         inactivitySeconds.value = 0
         isSleepMode.value = false
-        accumulatedFocusedSeconds = 0L
-        accumulatedAbsentSeconds = 0L
-        accumulatedDistractedSeconds = 0L
-        accumulatedDrowsySeconds = 0L
-        accumulatedOutOfFrameSeconds = 0L
-        sendTelegramMessage("${task.subject} 과제, 예상 ${task.totalSeconds / 60}분을 시작합니다.")
-        
-        // 개발자 백데이터 로깅 시작
-        if (gazeLoggingEnabled.value) {
-            com.study.clock.ml.GazeDataLogger.startSession(repository.context)
+
+        if (isFreshStart) {
+            accumulatedFocusedSeconds = 0L
+            accumulatedAbsentSeconds = 0L
+            accumulatedDistractedSeconds = 0L
+            accumulatedDrowsySeconds = 0L
+            accumulatedOutOfFrameSeconds = 0L
+            accumulatedUnmeasuredSeconds = 0L
+            resetAlertState()
+            // 과제가 바뀌면 차트도 비운다. 안 비우면 다음 과제 리포트에 이전 과제 샘플이 섞인다.
+            sessionChartData.clear()
+            _sessionChartFlow.value = emptyList()
+            sendTelegramMessage("${com.study.clock.data.subjectLabel(task.subject, task.category)} 과제, 예상 ${task.totalSeconds / 60}분을 시작합니다.")
+
+            // 개발자 백데이터 로깅 시작
+            if (gazeLoggingEnabled.value) {
+                com.study.clock.ml.GazeDataLogger.startSession(repository.context)
+            }
         }
 
         startTimerLoop()
@@ -251,20 +287,26 @@ class SettingsViewModel(
 
                     currentTaskTimeLeft.value -= 1
                     inactivitySeconds.value += 1
+                    taskElapsedSeconds++
 
-                    // 1초 단위 상태별 집계
-                    when (currentConcentrationState.value) {
+                    // 1초 단위 상태별 집계.
+                    // CALIBRATING/ERROR는 "측정 못 한 시간"이지 집중이 아니다 — else로 흘리면 집중 시간이 부풀려진다.
+                    val state = currentConcentrationState.value
+                    when (state) {
                         "ABSENT"                      -> accumulatedAbsentSeconds++
                         "DISTRACTED"                  -> accumulatedDistractedSeconds++
                         "DROWSY", "FALLING_ASLEEP"    -> accumulatedDrowsySeconds++
                         "OUT_OF_FRAME"                -> accumulatedOutOfFrameSeconds++
+                        "CALIBRATING", "ERROR"        -> accumulatedUnmeasuredSeconds++
                         else                          -> accumulatedFocusedSeconds++
                     }
 
-                    // 30초마다 집중도 점수 샘플링 → 차트 데이터 (-1 = 부재 구간 마커)
-                    val elapsed = currentTask.value?.totalSeconds?.minus(currentTaskTimeLeft.value) ?: 0L
-                    if (elapsed > 0 && elapsed % 30L == 0L) {
-                        val sample = if (currentConcentrationState.value == "ABSENT") -1
+                    evaluateAlerts(state, currentConcentrationScore.value)
+
+                    // 30초마다 집중도 점수 샘플링 → 차트 데이터 (-1 = 점수 없는 구간 마커).
+                    // 경과는 벽시계 누적이라 연장해도 샘플링이 이어진다(계획시간 기준이면 연장 구간이 통째로 빠진다).
+                    if (taskElapsedSeconds % 30L == 0L) {
+                        val sample = if (state == "ABSENT" || state == "CALIBRATING" || state == "ERROR") -1
                                      else currentConcentrationScore.value
                         sessionChartData.add(sample)
                         _sessionChartFlow.value = sessionChartData.toList()
@@ -331,48 +373,65 @@ class SettingsViewModel(
     fun completeTask() {
         val task = currentTask.value
         val subject = task?.subject ?: "기타"
-        val totalSec = task?.totalSeconds ?: 0L
         val now = System.currentTimeMillis()
         val chartSnapshot = sessionChartData.toList()
 
-        val actualSeconds = totalSec - currentTaskTimeLeft.value
+        // 계획시간이 아니라 실제 경과를 쓴다. 연장하면 계획시간 기준은 실제보다 짧게 보고된다.
+        val actualSeconds = taskElapsedSeconds
 
-        // 총점 = 착석 구간 평균 × 착석률 (부재 시간 패널티 반영)
-        val score = if (chartSnapshot.isEmpty()) {
-            currentConcentrationScore.value
-        } else {
-            val presenceRatio = accumulatedFocusedSeconds.toDouble() / actualSeconds.coerceAtLeast(1L)
-            (chartSnapshot.average() * presenceRatio).roundToInt().coerceIn(0, 100)
-        }
+        // 측정 가용률: 카메라·분석이 실제로 돌아간 시간의 비율.
+        // 이게 낮으면 점수는 근거가 없다 — 점수를 만들어 보내지 말고 측정 실패를 알린다.
+        val validSamples = chartSnapshot.filter { it >= 0 }
+        val measuredSeconds = (actualSeconds - accumulatedUnmeasuredSeconds).coerceAtLeast(0L)
+        val coverage = if (actualSeconds > 0) measuredSeconds.toDouble() / actualSeconds else 0.0
+        val measurementUsable = validSamples.isNotEmpty() && coverage >= MIN_COVERAGE
 
-        // 완료 텍스트(점수 제외) → 차트 이미지 순으로 순차 전송
-        shareManager.sendCompletionAndReport(
-            subject = subject,
-            actualSeconds = actualSeconds,
-            score = score,
-            focusedSeconds = accumulatedFocusedSeconds,
-            absentSeconds = accumulatedAbsentSeconds,
-            chartData = chartSnapshot
-        )
+        if (measurementUsable) {
+            // 총점 = 착석 구간 점수 평균 × 착석률 (부재만 패널티, 딴짓은 착석으로 인정)
+            val chartAvg = validSamples.average()
+            val seatedSeconds = (actualSeconds - accumulatedAbsentSeconds).coerceAtLeast(0L)
+            val presenceRatio = seatedSeconds.toDouble() / actualSeconds.coerceAtLeast(1L)
+            val score = (chartAvg * presenceRatio).roundToInt().coerceIn(0, 100)
 
-        // 집중도 기록 저장
-        viewModelScope.launch {
-            concentrationDao.insertRecord(
-                ConcentrationRecord(
-                    timestamp = now,
-                    subject = subject,
-                    category = task?.category ?: "기본",
-                    score = score,
-                    focusedSeconds = accumulatedFocusedSeconds,
-                    distractedSeconds = accumulatedDistractedSeconds,
-                    absentSeconds = accumulatedAbsentSeconds,
-                    chartData = Gson().toJson(chartSnapshot),
-                    plannedSeconds = task?.totalSeconds ?: 0L,
-                    drowsySeconds = accumulatedDrowsySeconds,
-                    outOfFrameSeconds = accumulatedOutOfFrameSeconds
+            // 완료 텍스트(점수 제외) → 차트 이미지 순으로 순차 전송
+            shareManager.sendCompletionAndReport(
+                subject = subject,
+                category = task?.category ?: "",
+                actualSeconds = actualSeconds,
+                score = score,
+                focusedSeconds = accumulatedFocusedSeconds,
+                absentSeconds = accumulatedAbsentSeconds,
+                chartData = chartSnapshot
+            )
+
+            // 집중도 기록 저장
+            viewModelScope.launch {
+                concentrationDao.insertRecord(
+                    ConcentrationRecord(
+                        timestamp = now,
+                        subject = subject,
+                        category = task?.category ?: "기본",
+                        score = score,
+                        focusedSeconds = accumulatedFocusedSeconds,
+                        distractedSeconds = accumulatedDistractedSeconds,
+                        absentSeconds = accumulatedAbsentSeconds,
+                        chartData = Gson().toJson(chartSnapshot),
+                        plannedSeconds = task?.totalSeconds ?: 0L,
+                        drowsySeconds = accumulatedDrowsySeconds,
+                        outOfFrameSeconds = accumulatedOutOfFrameSeconds
+                    )
                 )
+            }
+        } else {
+            // 측정 실패 세션은 DB에도 남기지 않는다 — 근거 없는 점수가 통계를 오염시킨다.
+            val label = com.study.clock.data.subjectLabel(subject, task?.category)
+            val pct = (coverage * 100).roundToInt()
+            sendTelegramMessage(
+                "⚠️ $label ${actualSeconds / 60}분 — 카메라 측정이 충분하지 않아 집중도를 산출하지 못했습니다. (측정 가능 시간 ${pct}%)"
             )
         }
+
+        taskElapsedSeconds = 0L
 
         if (currentIndex.value < _confirmedTasks.value.size - 1) {
             currentIndex.value += 1
@@ -389,8 +448,26 @@ class SettingsViewModel(
         val task = currentTask.value ?: return
         currentTaskTimeLeft.value += minutes * 60
         showCompletionDialog.value = false
-        sendTelegramMessage("${task.subject} 과제를 ${minutes}분 연장합니다.")
+        sendTelegramMessage("${com.study.clock.data.subjectLabel(task.subject, task.category)} 과제를 ${minutes}분 연장합니다.")
         startTimer()
+    }
+
+    private fun evaluateAlerts(state: String, score: Int) {
+        if (!realtimeFeedbackEnabled.value) return
+        val decision = alertEvaluator.onSecond(System.currentTimeMillis(), state, score) ?: return
+        alertEscalated.value = decision.escalated
+        activeAlert.value = decision.kind
+    }
+
+    /** 화면이 경고를 처리한 뒤 호출. */
+    fun clearAlert() {
+        activeAlert.value = null
+        alertEscalated.value = false
+    }
+
+    private fun resetAlertState() {
+        alertEvaluator.reset()
+        clearAlert()
     }
 
     fun resetSleepMode() {
@@ -433,6 +510,9 @@ class SettingsViewModel(
         accumulatedDistractedSeconds = 0L
         accumulatedDrowsySeconds = 0L
         accumulatedOutOfFrameSeconds = 0L
+        accumulatedUnmeasuredSeconds = 0L
+        taskElapsedSeconds = 0L
+        resetAlertState()
         sessionChartData.clear()
         _sessionChartFlow.value = emptyList()
         if (!keepTasks) {
@@ -443,6 +523,12 @@ class SettingsViewModel(
 
     private fun sendTelegramMessage(message: String) {
         shareManager.sendTimerMessage(message)
+    }
+
+    companion object {
+        /** 측정 가용률이 이 값 미만이면 점수를 산출·보고하지 않는다. */
+        private const val MIN_COVERAGE = 0.5
+
     }
 }
 

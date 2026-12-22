@@ -66,10 +66,11 @@ class ConcentrationManager(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
     ): ConcentrationFrame {
         val state = smoothState(rawState)
 
-        // ABSENT·OUT_OF_FRAME은 점수 누적 정지 — 직전 평균 유지.
-        // OUT_OF_FRAME = 얼굴이 가려진 것(독서 자세 등)이지 집중도 하락이 아님.
+        // ABSENT만 점수 누적 정지 — 자리에 없으면 측정 대상 자체가 없다.
+        // OUT_OF_FRAME은 자리엔 있으나 얼굴이 이탈한 상태 → 누적을 멈춰 평균을 동결하면
+        // 몸만 틀고 있는 동안 점수가 전혀 안 떨어진다. 45점 밴드로 완만히 감점한다.
         // accumulate=false는 기기 조정 중 등 측정 신뢰 불가 구간.
-        if (accumulate && state != "ABSENT" && state != "OUT_OF_FRAME") {
+        if (accumulate && state != "ABSENT") {
             val score = scoreForState(state, gazeResult.engagementQuality)
             synchronized(lock) {
                 scoreHistory.addLast(score.roundToInt())

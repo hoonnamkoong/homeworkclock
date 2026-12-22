@@ -130,6 +130,9 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
             reacquisitionGraceRemaining = REACQUISITION_GRACE_FRAMES
         }
         consecutiveAbsentFrames = 0
+        // 아래 조기 반환(랜드마크 부족·기기 움직임·비정상 포즈)으로 updateOrResetBuffer를 못 거치는
+        // 경우에도 "얼굴은 보였다"는 사실이 유실되지 않도록 여기서 먼저 해제한다.
+        gracePeriodBuffer.notePresent(now)
         val inReacquisitionGrace = reacquisitionGraceRemaining > 0
         if (reacquisitionGraceRemaining > 0) reacquisitionGraceRemaining--
 
@@ -676,6 +679,18 @@ class GazeAnalyzer(config: AnalysisConfig = AnalysisConfig.DEFAULT) {
                 yaw = 0f,
                 pitch = lastKnownValidPitch
             )
+        }
+
+        /**
+         * 얼굴이 검출됐다는 사실만 즉시 반영(미감지 카운트·엎드림 타이머 해제).
+         * analyze()에는 랜드마크 부족·기기 움직임·비정상 포즈로 조기 반환하는 경로가 있어
+         * updateOrResetBuffer까지 못 가는데, 그 사이 카운터가 남아 있으면
+         * "얼굴이 보였는데도" ABSENT·엎드려잠으로 누적된다.
+         */
+        fun notePresent(now: Long) {
+            consecutiveMissedFrames = 0
+            firstMissedTime = 0L
+            lastFaceDetectedTime = now
         }
 
         fun updateOrResetBuffer(now: Long, yaw: Float, pitch: Float) {

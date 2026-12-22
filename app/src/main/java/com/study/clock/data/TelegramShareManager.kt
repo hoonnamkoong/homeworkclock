@@ -273,6 +273,7 @@ class TelegramShareManager(
 
     fun sendCompletionAndReport(
         subject: String,
+        category: String = "",
         actualSeconds: Long,
         score: Int,
         focusedSeconds: Long,
@@ -280,7 +281,9 @@ class TelegramShareManager(
         chartData: List<Int>
     ) {
         coroutineScope.launch(Dispatchers.IO) {
-            TelegramLogger.log("[완료리포트] 발송 시작: $subject")
+            // 메시지·차트에는 "과목(구분)"으로 표기 (DB 집계용 subject는 그대로 둔다)
+            val label = subjectLabel(subject, category)
+            TelegramLogger.log("[완료리포트] 발송 시작: $label")
             val service = getTelegramService()
             if (service == null) {
                 TelegramLogger.log("[완료리포트] ❌ 중단: 스크립트 URL이 비어 있음")
@@ -293,12 +296,12 @@ class TelegramShareManager(
             val scoreEmoji = when {
                 score >= 80 -> "🟢"; score >= 60 -> "🟡"; else -> "🔴"
             }
-            val caption = "$scoreEmoji $subject ${actualMin}분 | 몰입도 ${score}점 | 부재 ${absentMin}분"
+            val caption = "$scoreEmoji $label ${actualMin}분 | 몰입도 ${score}점 | 부재 ${absentMin}분"
 
             val jpegBytes = try {
                 com.study.clock.utils.ChartImageRenderer.render(
                     chartData = chartData,
-                    subject = subject,
+                    subject = label,
                     score = score,
                     totalSeconds = actualSeconds,
                     focusedSeconds = focusedSeconds,
@@ -332,13 +335,13 @@ class TelegramShareManager(
                             }
                             // 사진 전송 실패 시 텍스트로 폴백 (timerEnabled인 경우)
                             if (config.timerEnabled) {
-                                val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n🚶 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
+                                val reportText = "📚 $label\n⏱ 총 학습시간: ${actualMin}분\n🚶 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
                                 service.sendMessageToTarget(studentId.value, config.chatId, reportText)
                             }
                         }
                     } else if (config.timerEnabled) {
                         // focusEnabled 꺼져 있거나 렌더 실패 시 텍스트만 전송
-                        val reportText = "📚 $subject\n⏱ 총 학습시간: ${actualMin}분\n🚶 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
+                        val reportText = "📚 $label\n⏱ 총 학습시간: ${actualMin}분\n🚶 부재 시간: ${absentMin}분\n🎯 평균 집중도: ${score}점"
                         val resp = service.sendMessageToTarget(studentId.value, config.chatId, reportText)
                         if (!resp.success && resp.error == "blocked_by_user") {
                             saveConnectionConfig(config.copy(isBlocked = true))
