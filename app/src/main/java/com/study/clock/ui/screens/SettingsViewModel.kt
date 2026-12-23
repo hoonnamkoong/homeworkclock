@@ -119,7 +119,13 @@ class SettingsViewModel(
     val sessionChartData = mutableListOf<Int>()
     private val _sessionChartFlow = MutableStateFlow<List<Int>>(emptyList())
     val sessionChartFlow: StateFlow<List<Int>> = _sessionChartFlow.asStateFlow()
-    
+
+    /**
+     * 완료 시점에 한 번 확정되는 세션 결과. 화면과 텔레그램이 이 하나를 같이 읽으므로
+     * 두 곳의 숫자가 어긋날 수 없다.
+     */
+    val sessionReport = MutableStateFlow<SessionReport?>(null)
+
     val inactivitySeconds = MutableStateFlow(0)
     val isSleepMode = MutableStateFlow(false)
     val postureNudgeActive = MutableStateFlow(false)  // 자세 이상 넛지: 화면 최대 밝기로 깨움
@@ -342,6 +348,7 @@ class SettingsViewModel(
 
                     if (currentTaskTimeLeft.value <= 0L) {
                         isRunning.value = false
+                        sessionReport.value = buildSessionReport()
                         showCompletionDialog.value = true
                         isSleepMode.value = false
                         com.study.clock.ml.GazeDataLogger.stopSession()
@@ -367,13 +374,16 @@ class SettingsViewModel(
         isRunning.value = false
         timerJob?.cancel()
         com.study.clock.ml.GazeDataLogger.stopSession()
+        sessionReport.value = buildSessionReport()
         showCompletionDialog.value = true
     }
 
-    fun completeTask() {
+    /**
+     * 지금까지 누적된 값으로 과제 결과를 확정한다. 완료 다이얼로그를 띄우는 시점에 호출해
+     * 화면과 텔레그램이 같은 스냅샷을 쓰게 한다.
+     */
+    private fun buildSessionReport(): SessionReport {
         val task = currentTask.value
-        val subject = task?.subject ?: "기타"
-        val now = System.currentTimeMillis()
         val chartSnapshot = sessionChartData.toList()
 
         // 계획시간이 아니라 실제 경과를 쓴다. 연장하면 계획시간 기준은 실제보다 짧게 보고된다.
@@ -386,22 +396,51 @@ class SettingsViewModel(
         val coverage = if (actualSeconds > 0) measuredSeconds.toDouble() / actualSeconds else 0.0
         val measurementUsable = validSamples.isNotEmpty() && coverage >= MIN_COVERAGE
 
-        if (measurementUsable) {
-            // 총점 = 착석 구간 점수 평균 × 착석률 (부재만 패널티, 딴짓은 착석으로 인정)
+        // 총점 = 착석 구간 점수 평균 × 착석률 (부재만 패널티, 딴짓은 착석으로 인정)
+        val score = if (measurementUsable) {
             val chartAvg = validSamples.average()
             val seatedSeconds = (actualSeconds - accumulatedAbsentSeconds).coerceAtLeast(0L)
             val presenceRatio = seatedSeconds.toDouble() / actualSeconds.coerceAtLeast(1L)
-            val score = (chartAvg * presenceRatio).roundToInt().coerceIn(0, 100)
+            (chartAvg * presenceRatio).roundToInt().coerceIn(0, 100)
+        } else 0
 
+        // 부재 구간(-1)이 몇 번 끊겼다 이어졌는지 = 자리를 비운 횟수
+        var episodes = 0
+        var inAbsent = false
+        for (sample in chartSnapshot) {
+            if (sample < 0) {
+                if (!inAbsent) episodes++
+                inAbsent = true
+            } else inAbsent = false
+        }
+
+        return SessionReport(
+            subject = task?.subject ?: "기타",
+            category = task?.category,
+            actualSeconds = actualSeconds,
+            absentSeconds = accumulatedAbsentSeconds,
+            absentEpisodes = episodes,
+            chartData = chartSnapshot,
+            measurementUsable = measurementUsable,
+            coverage = coverage,
+            score = score
+        )
+    }
+
+    fun completeTask() {
+        val now = System.currentTimeMillis()
+        val report = sessionReport.value ?: buildSessionReport()
+
+        if (report.measurementUsable) {
             // 완료 텍스트(점수 제외) → 차트 이미지 순으로 순차 전송
             shareManager.sendCompletionAndReport(
-                subject = subject,
-                category = task?.category ?: "",
-                actualSeconds = actualSeconds,
-                score = score,
+                subject = report.subject,
+                category = report.category ?: "",
+                actualSeconds = report.actualSeconds,
+                score = report.score,
                 focusedSeconds = accumulatedFocusedSeconds,
-                absentSeconds = accumulatedAbsentSeconds,
-                chartData = chartSnapshot
+                absentSeconds = report.absentSeconds,
+                chartData = report.chartData
             )
 
             // 집중도 기록 저장
@@ -409,14 +448,14 @@ class SettingsViewModel(
                 concentrationDao.insertRecord(
                     ConcentrationRecord(
                         timestamp = now,
-                        subject = subject,
-                        category = task?.category ?: "기본",
-                        score = score,
+                        subject = report.subject,
+                        category = report.category ?: "기본",
+                        score = report.score,
                         focusedSeconds = accumulatedFocusedSeconds,
                         distractedSeconds = accumulatedDistractedSeconds,
-                        absentSeconds = accumulatedAbsentSeconds,
-                        chartData = Gson().toJson(chartSnapshot),
-                        plannedSeconds = task?.totalSeconds ?: 0L,
+                        absentSeconds = report.absentSeconds,
+                        chartData = Gson().toJson(report.chartData),
+                        plannedSeconds = currentTask.value?.totalSeconds ?: 0L,
                         drowsySeconds = accumulatedDrowsySeconds,
                         outOfFrameSeconds = accumulatedOutOfFrameSeconds
                     )
@@ -424,14 +463,15 @@ class SettingsViewModel(
             }
         } else {
             // 측정 실패 세션은 DB에도 남기지 않는다 — 근거 없는 점수가 통계를 오염시킨다.
-            val label = com.study.clock.data.subjectLabel(subject, task?.category)
-            val pct = (coverage * 100).roundToInt()
+            val label = com.study.clock.data.subjectLabel(report.subject, report.category)
+            val pct = (report.coverage * 100).roundToInt()
             sendTelegramMessage(
-                "⚠️ $label ${actualSeconds / 60}분 — 카메라 측정이 충분하지 않아 집중도를 산출하지 못했습니다. (측정 가능 시간 ${pct}%)"
+                "⚠️ $label ${report.actualSeconds / 60}분 — 카메라 측정이 충분하지 않아 집중도를 산출하지 못했습니다. (측정 가능 시간 ${pct}%)"
             )
         }
 
         taskElapsedSeconds = 0L
+        sessionReport.value = null
 
         if (currentIndex.value < _confirmedTasks.value.size - 1) {
             currentIndex.value += 1
@@ -515,6 +555,7 @@ class SettingsViewModel(
         resetAlertState()
         sessionChartData.clear()
         _sessionChartFlow.value = emptyList()
+        sessionReport.value = null
         if (!keepTasks) {
             _confirmedTasks.value = emptyList()
             resetSelection()
@@ -531,6 +572,23 @@ class SettingsViewModel(
 
     }
 }
+
+/**
+ * 과제 하나의 확정된 결과. 화면 표시와 텔레그램 전송이 모두 이 값을 쓴다.
+ * score는 기록·전송용이며 화면에는 띄우지 않는다.
+ */
+data class SessionReport(
+    val subject: String,
+    val category: String?,
+    val actualSeconds: Long,
+    val absentSeconds: Long,
+    /** 자리를 비웠다가 돌아온 횟수(차트 샘플 기준, 30초 해상도). */
+    val absentEpisodes: Int,
+    val chartData: List<Int>,
+    val measurementUsable: Boolean,
+    val coverage: Double,
+    val score: Int
+)
 
 class SettingsViewModelFactory(
     private val repository: SettingsRepository,

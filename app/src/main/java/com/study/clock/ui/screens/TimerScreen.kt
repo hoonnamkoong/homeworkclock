@@ -58,7 +58,7 @@ fun TimerScreen(
     val concentrationState by viewModel.currentConcentrationState.collectAsState()
     val isLoggingEnabled by viewModel.gazeLoggingEnabled.collectAsState()
     val sessionChartData by viewModel.sessionChartFlow.collectAsState()
-    val concentrationScore by viewModel.currentConcentrationScore.collectAsState()
+    val sessionReport by viewModel.sessionReport.collectAsState()
 
     val totalSecondsAll = remember(tasks) { tasks.sumOf { it.totalSeconds } }
     
@@ -461,8 +461,8 @@ fun TimerScreen(
                                 if (isChart) {
                                     SessionChartPanel(
                                         subject = currentTask?.subject ?: tasks.getOrNull(currentIndex - 1)?.subject,
-                                        score = concentrationScore,
                                         chartData = sessionChartData,
+                                        report = sessionReport,
                                         modifier = Modifier.size(320.dp)
                                     )
                                 } else {
@@ -664,8 +664,10 @@ fun TimerScreen(
             }
         }
 
-        // 절전 모드 오버레이
-        if (isSleepMode) {
+        // 절전 모드 오버레이.
+        // 경고·넛지 중에는 걷어낸다 — 이 검은 막이 맨 위에 있어서, 걷지 않으면 밝기를 최대로
+        // 올려도 학생에게 보이는 건 까만 화면뿐이고 번쩍임과 안내 문구가 모두 묻힌다.
+        if (isSleepMode && activeAlert == null && !postureNudgeActive) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -688,10 +690,9 @@ fun TimerScreen(
     }
 
     if (showCompletionDialog) {
-        val concentrationScore by viewModel.currentConcentrationScore.collectAsState()
         CompletionDialog(
             currentTask = currentTask,
-            concentrationScore = concentrationScore,
+            report = sessionReport,
             onConfirm = {
                 viewModel.completeTask()
             },
@@ -1339,10 +1340,12 @@ fun CozyTimerDial(
 @Composable
 fun CompletionDialog(
     currentTask: HomeworkTask?,
-    concentrationScore: Int? = null,
+    report: SessionReport? = null,
     onConfirm: () -> Unit,
     onExtend: (Int) -> Unit
 ) {
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     AlertDialog(
         onDismissRequest = { },
         containerColor = BgCard,
@@ -1356,10 +1359,30 @@ fun CompletionDialog(
                 fontSize = 20.sp
             ) 
         },
-        text = { 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // 텔레그램으로 가는 것과 같은 그래프를 학생에게도 보여준다.
+                // 점수(두 자리 숫자)는 여기에 올리지 않는다 — 계획과 견줄 수 없는 값이라
+                // 자기평가로만 흐르기 쉽다. 대신 자리에 있던 시간으로 말한다.
+                if (report != null) {
+                    if (report.measurementUsable && report.chartData.size >= 2) {
+                        SessionChartPanel(
+                            subject = currentTask?.subject,
+                            chartData = report.chartData,
+                            report = report,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(if (isLandscape) 170.dp else 260.dp)
+                        )
+                    } else {
+                        Text(
+                            "카메라로 충분히 확인하지 못해서 이번엔 기록을 남기지 못했어요.",
+                            color = TextSecondary,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
                 Text("과제가 완료되었나요?", color = TextSecondary, fontSize = 16.sp)
-                // 사용자의 요청에 따라 타이머 화면에는 집중도 점수를 보여주지 않음 (심플하게 유지)
             }
         },
         confirmButton = {
@@ -1401,15 +1424,10 @@ private fun formatTime(seconds: Long): String {
 @Composable
 fun SessionChartPanel(
     subject: String?,
-    score: Int,
     chartData: List<Int>,
+    report: SessionReport? = null,
     modifier: Modifier = Modifier
 ) {
-    val scoreColor = when {
-        score >= 80 -> FocusGreen
-        score >= 60 -> FocusYellow
-        else -> FocusRed
-    }
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(32.dp))
@@ -1421,7 +1439,7 @@ fun SessionChartPanel(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 헤더: 과목 + 점수
+            // 헤더: 과목 + 이 과제에 쓴 시간
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1433,17 +1451,33 @@ fun SessionChartPanel(
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp
                 )
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        text = "$score",
-                        color = scoreColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 28.sp
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Text("점", color = TextSecondary, fontSize = 12.sp,
-                        modifier = Modifier.padding(bottom = 4.dp))
+                if (report != null) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = "${report.actualSeconds / 60}",
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 26.sp
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text("분", color = TextSecondary, fontSize = 12.sp,
+                            modifier = Modifier.padding(bottom = 4.dp))
+                    }
                 }
+            }
+
+            // 자리를 비운 시간과 횟수. 차트의 핑크 밴드가 '언제'를, 이 줄이 '얼마나'를 말한다.
+            if (report != null && report.absentSeconds > 0) {
+                val absentText = if (report.absentSeconds >= 60) "${report.absentSeconds / 60}분"
+                                 else "${report.absentSeconds}초"
+                Text(
+                    text = if (report.absentEpisodes > 0)
+                               "자리 비움 $absentText · ${report.absentEpisodes}번"
+                           else "자리 비움 $absentText",
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Spacer(Modifier.height(8.dp))
