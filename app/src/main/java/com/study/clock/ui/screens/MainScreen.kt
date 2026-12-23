@@ -173,6 +173,14 @@ fun TimerTab(
                 if (currentSubject != null) {
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                            SettingsSection(title = "구분 선택") {
+                                FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    categories.forEach { cat ->
+                                        SelectableButton(text = cat, isSelected = currentCategory == cat, onClick = { viewModel.currentCategory.value = cat })
+                                    }
+                                    AddButton(onClick = { showAddCategoryDialog = true })
+                                }
+                            }
                             SettingsSection(title = "예상 시간") {
                                 FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     (10L..60L step 10L).forEach { time ->
